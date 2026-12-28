@@ -118,8 +118,8 @@ function wordBarriers(xml, expected) {
 function intersectsWordSpan(spans, proposal) {
   const anchor = proposal.before || '';
   const text = proposal.reference_text;
-  const offset = anchor ? text.indexOf(anchor) : text.length;
-  if (offset < 0) return true;
+  const offset = anchor ? (proposal.anchor_start ?? text.indexOf(anchor)) : text.length;
+  if (offset < 0 || text.slice(offset, offset + anchor.length) !== anchor) return true;
   const start = Array.from(text.slice(0, offset)).length;
   return overlapsBarrier(spans, start, start + Array.from(anchor).length);
 }

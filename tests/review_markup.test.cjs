@@ -112,6 +112,8 @@ test('Word title separator edits use the preceding word and preserve journal for
   const repeatedEntry = {proposal: repeated, whole: {value: '<word/>'}, matches: {items: copies}};
   scope.locateWordEdit(repeatedEntry);
   assert.equal(repeatedEntry.target, copies[1]);
+  assert.equal(scope.intersectsWordSpan([[repeated.anchor_start, repeated.anchor_start + 1]], repeated), true);
+  assert.equal(scope.intersectsWordSpan([[0, 1]], repeated), false);
   assert.throws(() => scope.locateWordEdit({proposal: repeated, whole: {value: '<word/>'},
     matches: {items: [copies[0]]}}), /found several possible locations|could not find/);
   assert.deepEqual(Array.from(scope.referencePositions(
@@ -213,12 +215,12 @@ test('scan reads italics only within References and preserves Word paragraph ind
   const fast = scope.directItalics('<xml/>', 'Road safety, IEEE Access');
   assert.deepEqual(Array.from(fast), [...Array(13).fill(false), ...Array(11).fill(true)]);
   assert.equal(scope.directItalics('<xml/>', 'Changed text'), null);
-  assert.equal(targeted[5].text, 'B. Das.');
-  assert.equal(scope.matchesFilter({findings: [{severity: 'warning'}]}, 'extraction'), false);
   const wrapped = scope.directItalics('<xml/>', 'Road safety,  IEEE\u00a0Access');
   assert.equal(wrapped.at(-1), true);
   assert.equal(wrapped[0], false);
   assert.equal(scope.directItalics('<xml/>', 'Road safety, IEEEAccess'), null);
+  assert.equal(targeted[5].text, 'B. Das.');
+  assert.equal(scope.matchesFilter({findings: [{severity: 'warning'}]}, 'extraction'), false);
   assert.equal(scope.matchesFilter({extraction: {review: ['Check title']}}, 'extraction'), true);
   assert.equal(scope.matchesFilter({extraction: {review: []}}, 'extraction'), false);
   const glassbox = {needs_review: true, formatting_review: false, verification: ['Check pages'],
