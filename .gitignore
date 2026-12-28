@@ -22,3 +22,5 @@ data/corpus_ijvss/
 .github/modernize/.runtime/
 /houserule.md
 /houserules.md
+/hosted-pane/
+/outputs/*.zip

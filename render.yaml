@@ -3,8 +3,12 @@ services:
     name: reflint-api
     runtime: python
     buildCommand: "python3 -m pip install -r requirements.txt"
-    startCommand: "PYTHONPATH=src python3 -m reflint.addin_api --host 0.0.0.0 --no-tls"
+    startCommand: "PYTHONPATH=src python3 -m reflint.addin_api --host 0.0.0.0 --no-tls --hosted"
     healthCheckPath: /health
     envVars:
+      - key: REFLINT_ACCESS_TOKEN
+        generateValue: true
+      - key: REFLINT_WORD_ORIGINS
+        sync: false
       - key: PYTHON_VERSION
         value: "3.12.8"

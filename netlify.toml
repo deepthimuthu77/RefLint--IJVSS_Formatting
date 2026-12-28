@@ -1,5 +1,6 @@
 [build]
-  publish = "addin"
+  command = "node build-hosted.cjs"
+  publish = "hosted-pane"
 
 [[headers]]
   for = "/*"
