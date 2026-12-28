@@ -417,7 +417,7 @@ async function readEditSnapshots(plans, restore = false) {
       // Word's word-range reader can return null on mixed runs. Compare the
       // restored paragraph XML directly, including run styles and link targets.
       for (const entry of entries) {
-        entry.xml = entry.range.getOoxml();
+        entry.xml = paragraphs.items[entry.plan.ref.paragraph_index].getRange("Content").getOoxml();
       }
       await context.sync();
       for (const {plan, xml} of entries) {
@@ -465,7 +465,11 @@ revertButton.addEventListener('click', async () => {
     clearFeedback();
   } catch (error) {
     statusLine.textContent = error.message;
-    if (restoring) lastWordEdit = null;
+    if (restoring) {
+      lastWordEdit = null;
+      await rescanEditedReferences(plans.map(plan => plan.ref.reference_number), plans[0].ref.reference_number);
+      statusLine.textContent = 'Word reported a restoration error. Check the refreshed reference before continuing. ' + error.message;
+    }
   } finally {
     working = false;
     updateActions();
@@ -507,7 +511,8 @@ function checkWordResult({ref, proposals, parts}, verifyFormatting = true) {
     for (const char of part.text) {
       if (/\s/u.test(char)) continue;
       const flag = actual.italics?.[positions[i++]];
-      if (typeof part.italic === 'boolean' && flag !== part.italic) return false;
+      if (typeof part.italic === 'boolean' && flag !== part.italic &&
+          (part.changed !== true || /[\p{L}\p{N}]/u.test(char))) return false;
     }
   }
   return true;
@@ -719,22 +724,30 @@ function directItalics(xml, expected) {
   const paragraphs = body?.getElementsByTagNameNS(ns, 'p');
   if (paragraphs?.length !== 1 || doc.getElementsByTagName('parsererror').length) return null;
   const paragraph = paragraphs[0];
-  if (['rStyle', 'rPrChange', 'pPrChange', 'iCs', 'vanish', 'del', 'ins', 'fldChar', 'instrText'].some(tag =>
+  if (['rPrChange', 'pPrChange', 'iCs', 'vanish', 'del', 'ins', 'fldChar', 'instrText'].some(tag =>
     paragraph.getElementsByTagNameNS(ns, tag).length)) return null;
-  for (const style of doc.getElementsByTagNameNS(ns, 'styles')) {
-    if (style.getElementsByTagNameNS(ns, 'i').length) return null;
-  }
-  if (paragraph.getElementsByTagNameNS(ns, 'pPr')[0]?.getElementsByTagNameNS(ns, 'i').length) return null;
+  const inherited = Array.from(doc.getElementsByTagNameNS(ns, 'styles'))
+    .some(style => style.getElementsByTagNameNS(ns, 'i').length) ||
+    Boolean(paragraph.getElementsByTagNameNS(ns, 'pPr')[0]?.getElementsByTagNameNS(ns, 'i').length);
   let text = '';
   const flags = [];
   for (const run of paragraph.getElementsByTagNameNS(ns, 'r')) {
     const value = Array.from(run.getElementsByTagNameNS(ns, 't'), t => t.textContent).join('');
     const italic = run.getElementsByTagNameNS(ns, 'i')[0];
-    const active = !!italic && !['0', 'false', 'off'].includes(italic.getAttributeNS(ns, 'val'));
+    const styled = inherited || run.getElementsByTagNameNS(ns, 'rStyle').length > 0;
+    const active = italic ? !['0', 'false', 'off'].includes(italic.getAttributeNS(ns, 'val')) :
+      styled ? null : false;
     text += value;
     for (const char of value) flags.push(active);
   }
-  return text === expected ? flags : null;
+  if (text === expected) return flags;
+  // Word can report different spacing at the same run boundary. Align only
+  // when every word and punctuation mark still has the same position.
+  const normalize = value => value.trim().replace(/\s+/gu, ' ');
+  if (normalize(text) !== normalize(expected)) return null;
+  const visible = Array.from(text).flatMap((char, i) => /\s/u.test(char) ? [] : [flags[i]]);
+  let index = 0;
+  return Array.from(expected, char => /\s/u.test(char) ? null : visible[index++]);
 }
 
 function wordItalicEvidence(text, words) {
@@ -759,7 +772,7 @@ async function confirmWordFormatting(batch, rows) {
   const confirmed = [];
   for (const [index, ref] of batch.entries()) {
     const row = rows[index];
-    if (!row.glassbox.verification.includes('Check unreadable italics in Word') || !ref.italics) continue;
+    if (!ref.italics || !row.glassbox.verification.includes('Check unreadable italics in Word')) continue;
     const field = {journal: 'journal', article: 'journal', conference: 'conference',
       'book-chapter': 'title', book: 'title', thesis: 'title', report: 'title'}[row.layout?.kind];
     const span = row.layout?.spans?.[field];
@@ -777,25 +790,63 @@ async function confirmWordFormatting(batch, rows) {
     for (const request of requests) {
       const paragraph = verifiedParagraph(paragraphs.items, request.ref);
       if (!paragraph) continue;
-      request.matches = paragraph.getRange('Content').search(request.text, {matchCase: true, matchWildcards: false});
+      request.paragraphRange = paragraph.getRange('Content');
+      request.matches = request.paragraphRange.search(request.text, {matchCase: true, matchWildcards: false});
       request.matches.load('items/text,items/font/italic');
     }
     await context.sync();
     for (const request of requests) {
       const items = request.matches?.items;
-      if (items?.length !== 1 || items[0].text !== request.text) continue;
-      const range = items[0];
-      if (typeof range.font.italic === 'boolean') {
+      if (!items || items.length > 1) continue;
+      const range = items[0]?.text === request.text ? items[0] : null;
+      if (typeof range?.font.italic === 'boolean') {
         request.flags = Array(request.end - request.start).fill(range.font.italic);
-      } else if (range.getTextRanges) {
-        request.words = range.getTextRanges([' ', ',', '.', ':', ';'], false);
-        request.words.load('items/text,items/font/italic');
+        continue;
+      }
+      request.xml = range?.getOoxml?.();
+      request.words = range?.getTextRanges?.([' ', ',', '.', ':', ';'], false);
+      request.words?.load('items/text,items/font/italic');
+      request.tokens = [];
+      // Word can omit the whole phrase at a page break. Search unique words
+      // in the verified paragraph, excluding adjacent punctuation.
+      for (const token of request.text.matchAll(/[\p{L}\p{N}]+/gu)) {
+        const literal = token[0];
+        const source = request.paragraphRange;
+        const scope = request.ref.text;
+        if (scope.indexOf(literal) !== scope.lastIndexOf(literal)) continue;
+        const hits = source.search(literal, {matchCase: true, matchWildcards: false});
+        hits.load('items/text,items/font/italic');
+        request.tokens.push({literal, hits, offset: Array.from(request.text.slice(0, token.index)).length});
       }
     }
-    if (requests.some(request => request.words)) await context.sync();
-    for (const {ref, index, text, start, end, flags, words} of requests) {
-      const evidence = flags || (words && wordItalicEvidence(text, words.items));
-      if (!evidence) continue;
+    if (requests.some(request => request.tokens)) await context.sync();
+    // Word may return a mixed font for a search hit that ends at a run
+    // boundary. Inspect the exact hit's own XML before accepting its style.
+    const unresolved = [];
+    for (const request of requests) {
+      for (const token of request.tokens || []) {
+        const match = token.hits.items[0];
+        if (token.hits.items.length !== 1 || match.text !== token.literal ||
+            typeof match.font.italic === 'boolean' || !match.getOoxml) continue;
+        token.xml = match.getOoxml();
+        unresolved.push(token);
+      }
+    }
+    if (unresolved.length) await context.sync();
+    for (const {ref, index, text, start, end, flags, words, xml, tokens} of requests) {
+      const direct = xml && directItalics(xml.value, text);
+      const observed = words && wordItalicEvidence(text, words.items);
+      const evidence = flags || direct?.map((value, i) => value ?? observed?.[i]) ||
+        observed || Array.from(text, () => null);
+      for (const {literal, hits, offset, xml: tokenXml} of tokens || []) {
+        const match = hits.items[0];
+        if (hits.items.length !== 1 || match.text !== literal) continue;
+        const exact = tokenXml && directItalics(tokenXml.value, literal);
+        Array.from(literal).forEach((_, i) => {
+          const value = match.font.italic ?? exact?.[i];
+          if (typeof value === 'boolean') evidence[offset + i] = value;
+        });
+      }
       const chars = Array.from(text);
       const previous = ref.italics.slice(start, end);
       if (evidence.some((value, i) => /[\p{L}\p{N}]/u.test(chars[i]) &&
@@ -848,7 +899,7 @@ async function readReferences(context, selected = null) {
     if (batch.some(entry => entry.xml)) await context.sync();
     for (const entry of batch) {
       entry.flags = entry.xml && directItalics(entry.xml.value, paragraphs[entry.index]);
-      if (entry.flags) continue;
+      if (entry.flags && !entry.flags.includes(null)) continue;
       entry.words = entry.range.getTextRanges([' '], false);
       entry.words.load({text: true, font: {italic: true}});
     }
@@ -869,8 +920,8 @@ async function readReferences(context, selected = null) {
       }
       let codeUnit = 0;
       const barriers = xml && !(canMarkup && hasMarkup()) ? wordBarriers(xml.value, text) : [];
-      paragraphs[index] = {text, barriers, links: xml ? wordLinks(xml.value) : null, italics: flags || Array.from(text, char => {
-        const italic = italics[codeUnit];
+      paragraphs[index] = {text, barriers, links: xml ? wordLinks(xml.value) : null, italics: Array.from(text, (char, index) => {
+        const italic = flags?.[index] ?? italics[codeUnit];
         codeUnit += char.length;
         return italic;
       })};
@@ -972,14 +1023,15 @@ async function rescanEditedReferences(numbers, resume) {
       const current = paragraphs[old.paragraph_index];
       const part = await scanParagraphs(['References', current]);
       const ref = part.references[0];
-      if (engine.value) await extractReferences(part, ['', current]);
+      // The isolated scan uses index 1. Word searches need the document index.
+      ref.paragraph_index = old.paragraph_index;
+      if (engine.value) await extractReferences(part, paragraphs);
       if (ref.reference_type === 'unknown' && old.reference_type !== 'unknown' &&
           ref.extraction?.doi_status === 'matched' && ref.extraction?.fields?.doi &&
           ref.extraction.fields.doi === old.extraction?.fields?.doi) {
         ref.reference_type = old.reference_type;
         ref.reference_type_source = old.reference_type_source;
       }
-      ref.paragraph_index = old.paragraph_index;
       ref.reference_number = number;
       ref.barriers = current.barriers;
       if (current.barriers === null) ref.protected = 'Protected or complex Word content. Check it manually.';
@@ -1006,6 +1058,9 @@ async function rescanEditedReferences(numbers, resume) {
     render();
     window.scrollTo(0, scrollPosition);
     statusLine.textContent = 'Rechecked ' + changed.size + (changed.size === 1 ? ' edited reference.' : ' edited references.');
+    if (changed.size < references.length) {
+      statusLine.textContent += ' Other references retain their last scan results. Rescan after changing italics or links elsewhere.';
+    }
     if (typeof checkpoints !== 'undefined') checkpoints.changed();
   } catch (error) {
     statusLine.textContent = error.message + ' Run a full scan to refresh the document.';

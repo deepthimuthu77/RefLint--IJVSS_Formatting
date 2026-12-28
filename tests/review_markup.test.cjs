@@ -215,6 +215,10 @@ test('scan reads italics only within References and preserves Word paragraph ind
   assert.equal(scope.directItalics('<xml/>', 'Changed text'), null);
   assert.equal(targeted[5].text, 'B. Das.');
   assert.equal(scope.matchesFilter({findings: [{severity: 'warning'}]}, 'extraction'), false);
+  const wrapped = scope.directItalics('<xml/>', 'Road safety,  IEEE\u00a0Access');
+  assert.equal(wrapped.at(-1), true);
+  assert.equal(wrapped[0], false);
+  assert.equal(scope.directItalics('<xml/>', 'Road safety, IEEEAccess'), null);
   assert.equal(scope.matchesFilter({extraction: {review: ['Check title']}}, 'extraction'), true);
   assert.equal(scope.matchesFilter({extraction: {review: []}}, 'extraction'), false);
   const glassbox = {needs_review: true, formatting_review: false, verification: ['Check pages'],
@@ -298,7 +302,8 @@ test('Word confirms regular, italic and mixed journal runs without guessing miss
   const words = ['Chemical', 'Engg.', 'J.'].map(text => ({text, font: {italic: true}}));
   match.getTextRanges = () => ({items: words, load() {}});
   const matches = {items: [match], load() {}};
-  const paragraph = {text, getRange: () => ({search: () => matches})};
+  const paragraph = {text, getRange: () => ({search: value =>
+    value === journal || !match.search ? matches : match.search(value)})};
   const context = {document: {body: {paragraphs: {items: [paragraph], load() {}}}}, async sync() {}};
   scope.Word = {run: callback => callback(context)};
   const read = async () => Array.from(await scope.confirmWordFormatting([ref], [row]));
@@ -318,6 +323,25 @@ test('Word confirms regular, italic and mixed journal runs without guessing miss
   ref.italics.fill(null);
   words[1].font.italic = null;
   assert.deepEqual(await read(), []);
+  match.search = text => ({items: [{text, font: {italic: true}}], load() {}});
+  assert.deepEqual(await read(), [0]);
+  assert.equal(ref.italics[start + 9], true);
+  ref.italics.fill(null);
+  match.search = text => ({items: [{text, font: {italic: null}, getOoxml: () => ({value: text})}], load() {}});
+  scope.directItalics = (xml, expected) => xml === expected ? Array.from(expected, () => true) : null;
+  assert.deepEqual(await read(), [0]);
+  assert.equal(ref.italics[start + journal.length - 1], true);
+  delete match.search;
+  ref.italics.fill(null);
+  match.getOoxml = () => ({value: 'selected journal'});
+  scope.directItalics = (xml, expected) => {
+    assert.equal(xml, 'selected journal');
+    assert.equal(expected, journal);
+    return Array.from(expected, () => true);
+  };
+  assert.deepEqual(await read(), [0]);
+  assert.equal(ref.italics[start + 9], true);
+  delete match.getOoxml;
   words[1].font.italic = true;
   ref.italics[start] = false;
   assert.deepEqual(await read(), []);
@@ -326,6 +350,26 @@ test('Word confirms regular, italic and mixed journal runs without guessing miss
   assert.deepEqual(await read(), []);
   assert.equal(scope.wordItalicEvidence('A A B', [{text: 'A', font: {italic: true}},
     {text: 'B', font: {italic: false}}]), null);
+  // The one-reference scan uses index 1, but Word's paragraph is at index 3.
+  matches.items = [match];
+  ref.italics.fill(null);
+  ref.paragraph_index = 3;
+  ref.reference_number = 1;
+  context.document.body.paragraphs.items = [{text: 'Body'}, {text: 'Other'}, {text: 'References'}, paragraph];
+  const paragraphs = ['', '', 'References', {...ref, barriers: []}];
+  paragraphs.body = [];
+  scope.readReferences = async () => paragraphs;
+  scope.scanParagraphs = async () => ({references: [{...ref, paragraph_index: 1, findings: []}]});
+  scope.extractReferences = async part => {
+    await scope.confirmWordFormatting(part.references, [row]);
+  };
+  scope.updateActions = scope.renderSummary = scope.render = scope.documentChecks = scope.flagRepeats = () => {};
+  scope.window.scrollTo = () => {};
+  scope.previous = {references: [ref], body: []};
+  vm.runInContext("lastScan = previous; engine.value = 'local'; var pageSize = 25", scope);
+  await scope.rescanEditedReferences([1], 1);
+  assert.equal(ref.italics[start + journal.length - 1], true);
+
 });
 
 test('the pane switches engines between scans and keeps Crossref opt-in', async () => {
