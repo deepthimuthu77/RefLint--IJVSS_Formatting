@@ -204,7 +204,7 @@ def glassbox(text, row, findings, edits, work=None):
             blocked.add('pages')
         action, reason, replacement = 'review', message, None
         if rule == 'DOI_LOOKUP':
-            action, reason = 'skip', 'No printed DOI. Lookup is optional.'
+            action, reason = 'skip', 'No printed DOI. Search for the publication record.'
         elif (rule == 'REFERENCE_REVIEW' and layout.get('kind') == 'book-chapter'
               and work and work.get('type') == 'book-chapter' and row['doi_status'] == 'matched'
               and states.get('venue') in ('matched', 'equivalent') and states.get('year') == 'matched'

@@ -15,6 +15,7 @@ from .parsing.general_parser import parse, parse_authors
 from .parsing.grobid import PORTS, extract
 from .parsing.structure import structure
 from .formatting.templates import plan_reference
+from .formatting.authors import inverted_names
 from .formatting.check import journal_span
 from .formatting.operations import glassbox, inspect_text
 from .verification.publication import attach_publication, comparison, publication
@@ -94,6 +95,9 @@ def combine(text, reader, model, work):
             fields['authors'] = parsed
     if layout['kind'] == 'conference' and literal.get('paper_id'):
         fields.update(title=literal['title'], venue=literal['conference'])
+    if formatted := inverted_names(literal.get('authors', '')):
+        if surnames := parse_authors(formatted):
+            fields['authors'] = surnames
     row = reconcile(text, fields, work, layout=layout)
     row['layout'] = layout
     states = row['decisions']
@@ -226,6 +230,21 @@ def review(texts, engine, cache, online=False, search_titles=False, *, italics=N
             if index in failures:
                 continue
             title = query_title(row)
+            if (not title and row['doi_status'] == 'no_doi' and not find_doi(text)
+                    and 'fragmented DOI' not in results[index][1]['notes']
+                    and 'Check printed DOI boundaries' not in row['review']):
+                hint = row['fields'].get('title') or ''
+                if 15 <= len(hint) <= 300 and key(hint) in key(text) and not re.search(
+                        r'@|https?://|www\.|10\.\d{4,9}/', hint, re.I):
+                    title = hint
+                    if not row['fields'].get('authors') or not row['fields'].get('year'):
+                        if title not in searches:
+                            searches[title] = search(title, cache)
+                        works = searches[title]
+                        if isinstance(works, list):
+                            row['candidates'] = comparison(text, row, [w for w in works[:5] if valid_work(w)])
+                        row['search_status'] = 'insufficient_fields'
+                        continue
             if row['doi_status'] == 'conflict' or (row['doi_status'] == 'unavailable'
                     and replies.get(results[index][3]) == 'not_found'):
                 # Search the printed title independently, never the conflicting provider title.

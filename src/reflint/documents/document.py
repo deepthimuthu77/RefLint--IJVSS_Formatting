@@ -178,6 +178,13 @@ def apply_changes(p, changes, rels):
     leading = len(raw) - len(raw.lstrip())
     for change in sorted(changes, key=lambda c: (c['start'], c['end']), reverse=True):
         lo, hi = change['start'], change['end']
+        if lo == hi == len(text) and change.get('replacement') == '.' and len(original_links) == 1:
+            link, = p.findall(W+'hyperlink')
+            if link is p[-1] and not link.tail and text.endswith(original_links[0].split('doi.org/')[-1]):
+                run = xml.Element(W+'r')
+                xml.SubElement(run, W+'t').text = '.'
+                link.addnext(run)
+                continue
         if 'previous_url' in change:
             link, = p.findall(W+'hyperlink')
             runs = link.findall(W+'r')
@@ -196,7 +203,9 @@ def apply_changes(p, changes, rels):
             value = ''.join(n.text or '' for n in run.findall(W+'t'))
             a, b = max(0, lo-offset), min(len(value), hi-offset)
             offset += len(value)
-            if a >= b and not (lo == hi == len(text) and a == b and a > 0):
+            # At a run boundary, anchor an insertion to the preceding run.
+            insertion = lo == hi and a == b and (0 < a <= len(value) or lo == 0 == offset - len(value))
+            if a >= b and not insertion:
                 continue
             if run.getparent() is not p:
                 raise ValueError('A selection overlaps an existing Word link. Edit it in Word.')
@@ -215,11 +224,16 @@ def apply_changes(p, changes, rels):
             middle = value[a:b] if replacement is None else (replacement if not index else '')
             if middle and change.get('url'):
                 url = change['url']
+                trailing_stop = middle.endswith(url + '.')
+                if trailing_stop:
+                    middle = middle[:-1]
                 if not middle.endswith(url):
                     raise ValueError('Link text does not match the approved DOI.')
                 if middle[:-len(url)]:
                     run.addprevious(piece(run, middle[:-len(url)], False))
                 run.addprevious(make_link(run, url, rels))
+                if trailing_stop:
+                    run.addprevious(piece(run, '.', False))
             elif middle:
                 run.addprevious(piece(run, middle, change.get('italic')))
             if value[b:]:

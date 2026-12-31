@@ -35,13 +35,13 @@ function updateModeBadge() {
 }
 online.addEventListener('change', () => {
   document.getElementById('search-option').hidden = !online.checked;
-  searchTitles.checked = false;
+  searchTitles.checked = online.checked;
   updateModeBadge();
 });
 engine.addEventListener('change', () => {
   document.getElementById('online-option').hidden = !engine.value;
   online.checked = false;
-  searchTitles.checked = false;
+  searchTitles.checked = online.checked;
   document.getElementById('search-option').hidden = true;
   updateModeBadge();
 });
@@ -151,12 +151,16 @@ function fieldValue(value) {
 }
 
 function searchLabel(extraction) {
+  if (extraction.plan?.split_preview) return 'Confirm the two works and their citation numbers.';
+  if (extraction.candidate_doi && extraction.glassbox?.operations.some(op => op.rule === 'DOI_ADD' && op.change)) {
+    return 'Proposed DOI · ' + extraction.candidate_doi;
+  }
   const note = {
-    insufficient_fields: 'Too little information to search by title.',
+    insufficient_fields: 'Check title matches against the authors and publication year.',
     unavailable: 'Crossref title search unavailable.',
     unconfirmed: 'No confirmed match from the title search.'
   }[extraction.search_status];
-  if (note) return note + ' No DOI will be added.';
+  if (note) return note + ' No DOI will be added without a confirmed match.';
   if (extraction.search_status === 'candidate' && extraction.unverified_doi) {
     return 'Unverified DOI suggestion · ' + extraction.unverified_doi +
       ' · Check publication details before use.';
@@ -254,7 +258,7 @@ async function extractBatch(batch, paragraphs, controller) {
     const response = await referenceRequest('/extract', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({engine: engine.value, online: online.checked,
-        search_titles: searchTitles.checked, texts: batch.map(ref => ref.text),
+        search_titles: online.checked && searchTitles.checked, texts: batch.map(ref => ref.text),
         source_ids: batch.map(ref => ref.source_id ?? null),
         links: batch.map(ref => ref.links ?? paragraphs[ref.paragraph_index]?.links ?? null),
         italics: batch.map(ref => {
@@ -276,7 +280,7 @@ async function extractBatch(batch, paragraphs, controller) {
 
 async function extractReferences(data, paragraphs = [], controller = null) {
   data.engine = engine.options[engine.selectedIndex].textContent;
-  const size = searchTitles.checked ? 8 : engine.value !== 'local' ? 10 : 20;
+  const size = online.checked ? 8 : engine.value !== 'local' ? 10 : 20;
   for (let offset = 0; offset < data.references.length; offset += size) {
     const batch = data.references.slice(offset, offset + size);
     statusLine.textContent = `Extracting references ${offset + 1}–${offset + batch.length} of ${data.references.length}…`;

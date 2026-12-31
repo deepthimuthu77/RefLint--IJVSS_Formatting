@@ -4,7 +4,7 @@ import re
 
 INVISIBLE = '\u200b\u200c\u200d\ufeff'
 HTTPS_PREFIX = 'https://doi.org/'
-PREFIX = r'(?:https?://){0,2}(?:dx\.)?doi\.org/|(?:https?://)?\bdoi:\s*'
+PREFIX = r'(?:https?://){0,2}(?:dx\.)?doi\s*\.\s*org\s*/\s*|(?:https?://)?\bdoi:\s*'
 TOKEN = re.compile(
     rf'(?P<prefix>{PREFIX})?(?P<doi>\b10\.\d{{4,9}}/[^\s<>]+)', re.I)
 RESOLVER = re.compile(rf'(?:{PREFIX})[^\s<>]*', re.I)
@@ -26,8 +26,15 @@ def find_doi(text):
     match = TOKEN.search(normalized)
     if match and match['doi'].rstrip('.,').split('/', 1)[1]:
         identifier = match['doi'].rstrip('.,')
+        # Join a broken numeric suffix only at the end of an otherwise complete URL.
+        fragment = re.fullmatch(r'\s+(\d{1,8})[.,]?\s*', normalized[match.end():])
+        if fragment and match['prefix'] and identifier[-1].isdigit() and match['doi'] == identifier:
+            identifier += fragment[1]
+            last = match.end() + fragment.end(1) - 1
+        else:
+            last = match.start('doi') + len(identifier) - 1
         start = positions[match.start()]
-        end = positions[match.start('doi') + len(identifier) - 1] + 1
+        end = positions[last] + 1
         while end < len(text) and text[end] in INVISIBLE:
             end += 1
         # Zero-width characters are copy/paste artefacts, not a malformed DOI.

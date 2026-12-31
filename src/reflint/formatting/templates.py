@@ -2,10 +2,12 @@
 
 import html
 import re
+from urllib.parse import unquote
 
+from .authors import inverted_names, person, printed_names, verified_names
+from .recovery import recover, split_works
 from .check import JOURNAL_ABBREVIATIONS, JOURNAL_TERM_ABBREVIATIONS, YEAR, journal_span
 from ..parsing.doi import find_doi, INVISIBLE
-from urllib.parse import unquote
 from ..parsing.general_parser import parse_authors
 from ..verification.reconcile import key, journal_alias
 from ..rules import RULES
@@ -26,7 +28,7 @@ def sentence_case_title(value):
         'energy storage control dynamic dynamics vehicle vehicles safety pressure fatigue '
         'response measurement measurements prediction comparison data intelligent '
         'printed inkjet strain flexible smart carbon nanotube nanotubes polymer '
-        'temperature compressive tensile bending investigations flight further landing '
+        'temperature compressive tensile bending investigations flight further landing test '
         'autonomous precision parafoil navigation guidance low cost approaches based'
     ).split())
     first = True
@@ -176,6 +178,13 @@ class Plan:
                        source='Crossref matched record + IJVSS')
 
         authors = self.work.get('author') or []
+        if (self.row['doi_status'] == 'matched' and states.get('authors') in ('matched', 'equivalent')
+                and re.search(r'\bet\.?\s+al\b', self.fields.get('authors', ''), re.I)
+                and (complete := verified_names(authors))):
+            replace('authors', complete)
+            self.box['verification'] = [v for v in self.box['verification']
+                                        if not v.startswith('Verify the complete author list')]
+            return
         abbreviated = re.fullmatch(r'(.+?)[,\s]+et\.?\s+al', self.fields.get('authors', ''), re.I)
         if abbreviated and states.get('authors') == 'equivalent':
             printed = parse_authors(abbreviated[1]) or []
@@ -211,12 +220,9 @@ class Plan:
                         break
                     if family.isupper():
                         family = printed_name
-                words = re.findall(r'[^\W\d_]+|[-‐‑]', given)
-                if not words or words[0] in '-‐‑' or words[-1] in '-‐‑':
+                if not re.search(r'[^\W\d_]', given):
                     break
-                initials = ''.join(word if word in '-‐‑' else word[0].upper() + '.'
-                                   for word in words)
-                names.append(initials + ' ' + family)
+                names.append(person(given, family))
             else:
                 replace('authors', ', '.join(names[:-1]) + ' and ' + names[-1]
                         if len(names) > 1 else names[0])
@@ -291,16 +297,8 @@ class Plan:
 
     def surname_first(self, value):
         # The author span excludes the final initial's full stop.
-        if self.row['doi_status'] in ('conflict', 'uncertain') or parse_authors(value):
-            return
-        name = re.compile(r"([^\W\d_]+(?:[ ’'\-][^\W\d_]+)*),\s*([A-Z](?:\.\s*[A-Z]){0,4})")
-        parts = re.split(r'\.\s*(?:,\s*(?:and\s+)?|\s+and\s+)', value)
-        pairs = [name.fullmatch(part) for part in parts]
-        if not all(pairs):
-            return
-        names = [pair[2].replace(' ', '') + '. ' + pair[1] for pair in pairs]
-        formatted = ', '.join(names[:-1]) + ' and ' + names[-1] if len(names) > 1 else names[0]
-        if not parse_authors(formatted):
+        formatted = inverted_names(value)
+        if not formatted:
             return
         start, end = self.spans['authors']
         year = self.spans['year'][0]
@@ -326,7 +324,13 @@ class Plan:
                 self.offer('AUTHOR_ET_AL', 'Use et al. after the listed authors',
                            self.spans['authors'], ['authors'], replacement=corrected)
             return
-        if not parse_authors(value) and self.row['decisions'].get('authors') != 'partial':
+        formatted = printed_names(value)
+        if formatted and formatted != value and formatted != value.replace(', and ', ' and '):
+            self.remove('AUTHOR_SERIAL_COMMA')
+            self.offer('AUTHOR_ORDER', 'Use spaced initials and full surnames',
+                       self.spans['authors'], ['authors'], replacement=formatted)
+            return
+        if inverted_names(value):
             self.surname_first(value)
             return
         if self.row['decisions'].get('authors') in ('unresolved', 'partial'):
@@ -602,7 +606,7 @@ class Plan:
                     source='Crossref article-number + IJVSS',
                 )
         pages = literal['pages']
-        short = re.fullmatch(r'(\d+)[-–](\d+)', pages)
+        short = re.fullmatch(r'(\d+)\s*[-\u2010-\u2015\u2212]\s*(\d+)', pages)
         if short and len(short[2]) < len(short[1]):
             last = short[1][:-len(short[2])] + short[2]
             if int(last) > int(short[1]) and len(short[2]) >= 2:
@@ -611,15 +615,22 @@ class Plan:
             else:
                 self.hold('Confirm the full ending page number')
             return
-        if states.get('pages') != 'unresolved' and re.fullmatch(r'\d+–\d+', pages):
-            start = self.spans['pages'][0] + pages.index('–')
-            self.offer('PAGE_HYPHEN', 'Use a hyphen between full page numbers',
-                       (start, start + 1), ['pages'], replacement='-')
+        self.page_hyphen()
+
+    def page_hyphen(self):
+        pages = self.fields.get('pages', '')
+        match = re.fullmatch(r'(\d+)(\s*[-\u2010-\u2015\u2212]\s*)(\d+)', pages)
+        if not match or match[2] == '-' or int(match[1]) >= int(match[3]):
+            return
+        start = self.spans['pages'][0] + match.start(2)
+        self.offer('PAGE_HYPHEN', 'Use a hyphen between full page numbers',
+                   (start, start + len(match[2])), ['pages'], replacement='-')
 
     def book(self):
+        self.page_hyphen()
         if 'pages' not in self.fields or 'isbn' not in self.fields:
             return
-        left, right = re.split(r'[-\u2013]', self.fields['pages'])
+        left, right = re.split(r'[-\u2010-\u2015\u2212]', self.fields['pages'])
         label = re.split(r'ISBN(?:-1[03])?', self.fields['isbn'], flags=re.I)[-1]
         isbn = re.sub(r'[\s-]', '', label.lstrip(': ')).upper()
         if (
@@ -705,20 +716,19 @@ class Plan:
 
     def identifier(self):
         token = find_doi(self.text)
-        if token and token.identifier and not token.prefix:
-            prefix = re.search(r'https://doi\s*\.org\s*/\s*$', self.text[:token.start], re.I)
-            if prefix:
-                self.remove('DOI_HTTPS')
-                self.offer('DOI_SPACING', 'Remove spaces inside the DOI address',
-                           (prefix.start(), token.start), ['doi'], replacement=RULES['doi_prefix'])
-                if token.end == len(self.text):
-                    self.remove('FINAL_STOP')
-                    self.offer('FINAL_STOP', 'End the reference with a full stop',
-                               (token.end, token.end), ['doi'], replacement='.')
+        if (token and token.identifier and token.end == len(self.text) and not self.text.endswith('.')
+                and self.row['doi_status'] in ('matched', 'offline')
+                and 'Check printed DOI boundaries' not in self.box['verification']):
+            self.remove('FINAL_STOP')
+            self.offer('FINAL_STOP', 'End the reference with a full stop',
+                       (token.end, token.end), ['doi'], replacement='.')
+        if token and token.identifier and token.start and self.text[token.start-1] == '.':
+            self.offer('DOI_SEPARATOR', 'Add a space after the full stop',
+                       (token.start, token.start), ['doi'], replacement=' ')
         if token and token.identifier and self.kind in ('journal', 'article'):
             end = self.spans.get('pages', self.spans['numbers'])[1]
             gap = self.text[end:token.start]
-            if gap != '. ' and re.fullmatch(r'\s*[.,;]?\s*', gap):
+            if gap != '. ' and gap != '.' and re.fullmatch(r'\s*[.,;]?\s*', gap):
                 self.offer('DOI_SEPARATOR', 'Use a full stop and space before the DOI',
                            (end, token.start), ['pages', 'doi'], replacement='. ')
         if token and token.start and self.text[token.start - 1] in '/=?&#:':
@@ -736,6 +746,9 @@ class Plan:
         replacement = self.row.get('replacement_doi')
         if token and replacement and SAFE_ID.fullmatch(replacement):
             url = RULES['doi_prefix'] + replacement
+            if token.end == len(self.text):
+                self.offer('FINAL_STOP', 'End the reference with a full stop',
+                           (token.end, token.end), ['doi'], replacement='.')
             self.offer('DOI_REPLACE', 'Replace the conflicting DOI with the verified match',
                        (token.start, token.end), ['doi'], replacement=url, url=url,
                        source=self.row.get('replacement_source', 'Crossref title, authors, year, journal and locator'))
@@ -759,7 +772,7 @@ class Plan:
                     'Add the verified DOI and HTTPS link',
                     (len(self.text), len(self.text)),
                     ['doi'],
-                    replacement=(' ' if stopped else '. ') + url,
+                    replacement=(' ' if stopped else '. ') + url + '.',
                     url=url,
                     source='Crossref title, authors, year and publication details',
                 )
@@ -867,8 +880,24 @@ class Plan:
             self.ops.clear()
             self.hold('Separate the two works and confirm their citation numbers before editing')
             self.row['extraction_error'] = 'Multiple works in one reference'
+        if (not self.row.get('extraction_error') and 'Check printed DOI boundaries' in self.row['review']
+                and re.search(r'10\.\d{4,9}/\S+\s+\w+', self.text)):
+            self.ops.clear()
+            self.hold('Check printed DOI boundaries')
+            self.row['extraction_error'] = 'Fragmented DOI'
         if not self.row.get('extraction_error'):
             self.authors()
+            if (not find_doi(self.text) and self.kind in ('journal', 'article')
+                    and self.text[-1:].isdigit() and 'pages' in self.spans
+                    and 'Check pages' not in self.row['review']
+                    and self.spans['pages'][1] == len(self.text)):
+                self.remove('FINAL_STOP')
+                self.offer('FINAL_STOP', 'End the reference with a full stop',
+                           (len(self.text), len(self.text)), ['pages'], replacement='.')
+            if self.kind == 'report' and self.text.endswith(','):
+                self.remove('FINAL_STOP')
+                self.offer('FINAL_STOP', 'End the report with a full stop',
+                           (len(self.text)-1, len(self.text)), ['report_id'], replacement='.')
             self.partial_layout()
             self.title_case()
             self.italics()
@@ -885,6 +914,14 @@ class Plan:
             self.identifier()
             self.ampersands()
             self.verified_fields()
+            recover(self)
+            if self.row['doi_status'] == 'matched' and self.work.get('author'):
+                formatted = inverted_names(self.fields.get('authors', ''))
+                if formatted and all(a.get('family') for a in self.work['author']):
+                    families = [key(a['family']) for a in self.work['author']]
+                    if all(name in key(formatted) for name in families):
+                        self.box['verification'] = [v for v in self.box['verification']
+                                                    if v not in ('Check author list', 'Check author names')]
         end = -1
         edits = []
         for op in sorted((o for o in self.ops if 'change' in o), key=lambda o: o['change']['start']):
@@ -892,7 +929,9 @@ class Plan:
             conflict = self.row['doi_status'] in ('conflict', 'uncertain') and set(
                 op['fields']
             ).intersection(('title', 'venue', 'journal', 'conference', 'doi'))
-            if op['rule'] in ('JOURNAL_ABBREVIATION', 'DOI_REPLACE', 'VERIFIED_YEAR', 'VERIFIED_CONFERENCE'):
+            if op['rule'] in ('CONTAINER_SEPARATOR', 'DOI_HTTPS') and any(o['rule'] == 'VERIFIED_CONFERENCE' for o in self.ops):
+                conflict = False
+            if op['rule'] in ('JOURNAL_ABBREVIATION', 'DOI_REPLACE', 'VERIFIED_YEAR', 'VERIFIED_CONFERENCE', 'FINAL_STOP', 'DOI_SPACING', 'DOI_SEPARATOR'):
                 # Local spelling and independently corroborated corrections have their own evidence.
                 conflict = False
             if conflict or change['start'] < end:
@@ -913,6 +952,9 @@ class Plan:
                        'Check page versus article number'}
             self.box['verification'] = [task for task in self.box['verification'] if task not in covered]
         target, flags = render(self.text, edits, self.flags)
+        split = split_works(self.text) if self.row.get('extraction_error') == 'Multiple works in one reference' else None
+        if split:
+            target, flags = split
         formatting = any(o['action'] in ('review', 'approve') for o in self.ops)
         review = formatting or bool(self.box['verification'])
         self.box.update(
@@ -923,6 +965,7 @@ class Plan:
         self.row['plan'] = dict(
             version=RULES['version'],
             template=self.kind,
+            split_preview=bool(split),
             text=target,
             italic_spans=[
                 [m.start(), m.end()]

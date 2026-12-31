@@ -10,7 +10,7 @@ from ..formatting.check import JOURNALS, YEAR, journal_span
 from .doi import find_doi
 from .general_parser import PUBLISHER, parse_authors
 
-RANGE = r'\d{1,7}[-\u2013]\d{1,7}'
+RANGE = r'\d{1,7}\s*[-\u2010-\u2015\u2212]\s*\d{1,7}'
 VOLUME = (
     r',\s*(?P<numbers>(?:vol(?:ume)?\.?\s*(?:no\.?\s*)?)?(?P<volume>\d{1,7})'
     r'(?:\s*\(\s*(?P<issue>\d{1,6})\s*\)|\s*,?\s*(?:no\.?|issue\.?\s*(?:no\.?)?)\s*(?P<label>\d{1,6}))?)'

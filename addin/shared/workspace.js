@@ -238,13 +238,11 @@ function preview(ref) {
   const parts = transformed(ref);
   if (!parts.some(p => p.changed) || !isBrowser) {
     const plan = ref.extraction?.plan;
-    if (!plan?.changes || ref.protected) return;
-    if (ref.extraction.glassbox.operations.some(op => op.manual_only)) {
-      if (editable(ref).length) area.append(element('h3', 'Eligible edits only', 'caption'), partText(ref, true));
-      return;
-    }
-    area.append(element('h3', 'Proposed reference', 'caption'));
+    if (!plan?.changes && !plan?.split_preview) return;
+
+    area.append(element('h3', plan.split_preview ? 'Proposed references · confirm citation numbers' : 'Proposed reference', 'caption'));
     const text = element('p', null, 'citation');
+    text.style.whiteSpace = 'pre-line';
     const chars = Array.from(plan.text);
     let offset = 0;
     for (const [start, end] of plan.italic_spans) {
@@ -580,13 +578,13 @@ function renderDetail(ref, index) {
     verify.append(warning);
   }
   const doi = {matched: 'DOI matched', unavailable: extraction.lookup_enabled ? 'DOI metadata unavailable' :
-    'DOI not checked offline', no_doi: 'DOI omitted · Optional', uncertain: 'DOI match uncertain',
+    'DOI not checked offline', no_doi: 'DOI unresolved · Check publication record', uncertain: 'DOI match uncertain',
     conflict: 'DOI conflict'};
   if (extraction.lookup_error === 'unavailable') {
     verify.append(element('p', 'Crossref could not be reached. Rescan to retry verification.', 'attention'));
   } else if (!extraction.lookup_error) {
     verify.append(element('p', extraction.decisions.doi === 'unresolved' ?
-      'DOI requires manual review' : extraction.search_status ? 'No DOI printed' : doi[extraction.doi_status], 'hint'));
+      'DOI requires manual review' : extraction.search_status ? 'No DOI printed · Check search results' : doi[extraction.doi_status], 'hint'));
   }
   for (const task of box.verification) {
     if (task !== 'DOI metadata unavailable') verify.append(element('p', task, 'attention'));

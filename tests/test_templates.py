@@ -126,6 +126,38 @@ def fixture(text):
 
 
 class TemplateTests(TestCase):
+    def test_author_initials_and_doi_punctuation(self):
+        raw = 'Ráo, A.-K., 2024. Road safety in cities. IEEE Access, 12(2), pp.45–53.https://doi.org /10.1234/road'
+        row = plan(raw, dict(WORK, author=[{'family': 'Ráo', 'given': 'Anne-Kate'}]))
+        self.assertEqual(row['plan']['text'], 'A. K. Rao. 2024. Road safety in cities, IEEE Access, '
+                         '12(2), 45-53. https://doi.org/10.1234/road.')
+        self.assertEqual([row['plan']['text'][a:b] for a, b in row['plan']['italic_spans']], ['IEEE Access'])
+
+    def test_complete_author_list_with_verified_given_names(self):
+        raw = TEXT.replace('A. Rao', 'A. Rao, B. Lee, et al') + ' ' + URL
+        work = dict(WORK, author=[{'family': family, 'given': given} for family, given in
+                                  [('Rao', 'Anne'), ('Lee', 'Ben'), ('Kim', 'Catherine-Jane')]])
+        row = plan(raw, work)
+        self.assertIn('A. Rao, B. Lee and C. J. Kim. 2024.', row['plan']['text'])
+
+    def test_conference_month_and_location(self):
+        raw = ('Rao, A., 2024, May. Road safety in cities. In 2024 International Conference on Mobility '
+               '(pp. 45-53). IEEE.https://doi.org/10.1234/road')
+        work = dict(WORK, type='proceedings-article', event={
+            'name': '2024 International Conference on Mobility', 'location': 'Pisa, Italy',
+            'start': {'date-parts': [[2024, 5]]}})
+        work['author'] = [{'family': 'Rao', 'given': 'Anne'}]
+        row = plan(raw, work)
+        self.assertEqual(row['plan']['text'], 'A. Rao. 2024. Road safety in cities, '
+                         'Proc. Int. Conf. on Mobility, Pisa, Italy, https://doi.org/10.1234/road.')
+
+    def test_missing_year_and_doi_from_corroborated_paper(self):
+        text = 'P. Lissaman and G. Brown. Apparent mass effects on parafoil dynamics, AIAA Paper, AIAA-93-1236'
+        row = plan(text, None)
+        self.assertIn('1993. Apparent mass effects', row['plan']['text'])
+        self.assertTrue(row['plan']['text'].endswith('https://doi.org/10.2514/6.1993-1236.'))
+        self.assertNotIn('1993.', plan(text.replace('Brown', 'Smith'), None)['plan']['text'])
+
     def test_conflict_with_independent_match_offers_only_verified_replacement(self):
         raw = TEXT.replace('45-53.', '397.').replace('cities', 'large cities') + ' ' + URL
         wrong = dict(WORK, title=['Unrelated work'], author=[{'family': 'Smith'}])
@@ -281,7 +313,7 @@ class TemplateTests(TestCase):
             op['receipt'] = receipt(text, ref['italics'], ref['links'], op)
         output = process(raw, scan, [dict(index=1, text=text, items=ops)])
         updated, = process(output, scan)['references']
-        self.assertEqual(updated['text'], TEXT+' '+URL)
+        self.assertEqual(updated['text'], TEXT+' '+URL+'.')
         self.assertEqual(updated['links'], [URL])
         self.assertFalse(edits(plan(updated['text'], flags=updated['italics'], links=updated['links'])))
         with ZipFile(BytesIO(output)) as z:
@@ -302,7 +334,7 @@ class TemplateTests(TestCase):
             (
                 'article',
                 article,
-                TEXT.replace('45-53', '004512') + ' ' + URL,
+                TEXT.replace('45-53', '004512') + ' ' + URL + '.',
                 'IEEE Access',
                 article_work,
             ),
@@ -341,7 +373,7 @@ class TemplateTests(TestCase):
     def test_doi_needs_independent_evidence_even_when_other_fields_pass(self):
         row = plan(TEXT, search=[WORK])
         self.assertEqual(row['candidate_doi'], WORK['DOI'])
-        self.assertEqual(row['plan']['text'], TEXT + ' ' + URL)
+        self.assertEqual(row['plan']['text'], TEXT + ' ' + URL + '.')
         self.assertEqual(next(o for o in edits(row) if o['rule'] == 'DOI_ADD')['action'], 'approve')
         empty = plan(TEXT, search=[])
         self.assertEqual(empty['search_status'], 'unconfirmed')
@@ -383,7 +415,7 @@ class TemplateTests(TestCase):
         copy = process(raw, scan, choices)
         (ref,) = process(copy, scan)['references']
         self.assertEqual(ref['links'], [URL])
-        self.assertEqual(ref['text'], TEXT + ' ' + URL)
+        self.assertEqual(ref['text'], TEXT + ' ' + URL + '.')
         self.assertFalse(edits(plan(ref['text'], flags=ref['italics'], links=ref['links'])))
         with ZipFile(BytesIO(copy)) as z:
             relationship = xml.fromstring(z.read(RELS))[0]
@@ -409,7 +441,7 @@ class TemplateTests(TestCase):
         work = dict(WORK, author=[{'given': 'Anne-Marie Louise', 'family': 'Rao'}])
         row = plan(TEXT, search=[work])
         change = next(op for op in edits(row) if op['rule'] == 'VERIFIED_AUTHORS')
-        self.assertEqual(change['replacement'], 'A.-M.L. Rao')
+        self.assertEqual(change['replacement'], 'A. M. L. Rao')
         self.assertEqual(change['action'], 'approve')
         self.assertTrue(any(op['rule'] == 'DOI_ADD' for op in edits(row)))
 

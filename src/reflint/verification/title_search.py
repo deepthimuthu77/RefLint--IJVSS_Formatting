@@ -6,6 +6,7 @@ from contextlib import closing
 from http.client import HTTPException
 from urllib.parse import urlencode
 
+from ..formatting.authors import inverted_names
 from .crossref_verify import API, cached_request, work_year
 from .reconcile import folded, journal_alias, key, surname_evidence, venue_matches
 
@@ -45,7 +46,7 @@ def identity(fields, work):
 def supported(text, fields, work):
     year = fields['year']
     prefix, _, body = text.partition(year)
-    if not surname_evidence(prefix, fields['authors']) or text.count(year) != 1:
+    if not surname_evidence(inverted_names(prefix.rstrip(' ,.')) or prefix, fields['authors']) or text.count(year) != 1:
         return False
     venue = fields.get('venue')
     container = html.unescape((work.get('container-title') or [''])[0])

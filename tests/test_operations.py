@@ -6,7 +6,7 @@ from reflint.pipeline import review
 
 DOI = '10.1234/test'
 TEXT = 'A. Rao. 2024. Road safety, Int. J. Mech. Sci., 12, 45-53.'
-CITED = TEXT + ' doi:' + DOI
+CITED = TEXT + ' doi:' + DOI + '.'
 FIELDS = dict(authors=['Rao'], title='Road safety', venue='Int. J. Mech. Sci',
               year='2024', volume='12', issue=None, pages='45-53')
 WORK = {'DOI': DOI, 'title': ['Road safety'], 'author': [{'family': 'Rao'}],

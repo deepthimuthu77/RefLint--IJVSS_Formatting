@@ -140,7 +140,8 @@ def parse(text: str) -> dict:
         elif re.fullmatch(r"[-+&\w_./:;()<>% \t\u200b]+", text[a:].strip()):
             right = len(text.rstrip(" .,\t"))
             candidate = re.sub(r"[\s\u200b]", "", text[a:right])
-            if re.search(r"\s", text[a:right]):
+            if re.search(r"\s", text[a:right]) and not (
+                    link and re.fullmatch(r"10\.\d{4,9}/\S*\d\s+\d{1,8}", text[a:right])):
                 notes.append("fragmented DOI")
             if re.fullmatch(r"10\.\d{4,9}/\S+", candidate):
                 put("doi", a, right, candidate)

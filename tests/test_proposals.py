@@ -23,7 +23,7 @@ class ProposalTests(TestCase):
             p = proposal(text)
             self.assertEqual(p['status'], 'proposed')
             self.assertEqual(p['before'], '')
-            self.assertEqual(p['proposed_reference'], TEXT+' '+URL)
+            self.assertEqual(p['proposed_reference'], TEXT+' '+URL+'.')
             self.assertEqual(p['url'], URL)
         search.assert_called_with('Road safety', None)
 
