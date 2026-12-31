@@ -668,4 +668,4 @@ matches, false clearances, unlabelled releases and changes to automatic edits.
 
 ## License
 
-This repository does not yet specify a license for the project.
+[Apache-2.0 license](LICENSE.md)
