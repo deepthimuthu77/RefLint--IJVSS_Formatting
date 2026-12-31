@@ -85,8 +85,14 @@ def structure(text, reader):
     prefix = fields.get('authors', '')
     named, separator, last = prefix.rpartition(' and ')
     mononym = separator and last.isalpha() and parse_authors(named)
-    if not prefix or not (parse_authors(prefix) or mononym or re.search(r'\bet\.?\s+al$', prefix, re.I)):
+    if not prefix:
         return result
+    if not (parse_authors(prefix) or mononym or re.search(r'\bet\.?\s+al$', prefix, re.I)):
+        # A surname-first list can be ambiguous even when the journal and range are clear.
+        tail = NUMBERS.search(text, year.end(), end)
+        if (reader['kind'] != 'journal' or not tail or not re.fullmatch(RANGE, tail['pages'])
+                or tail['article'] or reader['notes'] != ['author structure unknown']):
+            return result
     first = year.end() + len(re.match(r'[.,;:)]*\s*', text[year.end() : end])[0])
     if first >= end:
         return result
