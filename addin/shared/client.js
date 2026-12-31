@@ -13,6 +13,7 @@ if (hostedAccess && typeof window !== 'undefined' && window.REFLINT_API_BASE) {
 }
 
 function referenceRequest(path, options) {
+  if (typeof window !== 'undefined' && window.reflintLaptop) return window.reflintLaptop(path, options);
   const base = window.REFLINT_API_BASE || '';
   if (!base) return fetch(path, options);
   const endpoint = new URL(base);

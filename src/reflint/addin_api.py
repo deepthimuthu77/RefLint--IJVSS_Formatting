@@ -4,6 +4,9 @@ import hmac
 import json
 import logging
 import socket
+import secrets
+import time
+from threading import Lock, Thread
 import sys
 import sqlite3
 import ssl
@@ -26,6 +29,9 @@ from .documents.approval import receipt
 
 ASSETS = Path(__file__).resolve().parents[2] / 'addin'
 DEFAULT_DOI_CACHE = ASSETS.parent / 'data/crossref_cache.sqlite3'
+EDITOR_ORIGIN = 'https://carbonmagics.com'
+EDITOR_ROUTES = {'/pair', '/pair/word', '/scan', '/extract', '/document', '/export', '/import', '/setup-check', '/proposals'}
+WORD_ROUTES = {'/scan', '/extract', '/proposals', '/import', '/setup-check'}
 MAX_BODY = 2_000_000
 MIN_MODEL_SCORE = 0.75
 LOGGER = logging.getLogger(__name__)
@@ -166,6 +172,43 @@ class Handler(BaseHTTPRequestHandler):
         return (host in (f'127.0.0.1:{port}', f'localhost:{port}')
                 and self.headers.get('Origin', 'http://' + str(host)) == 'http://' + str(host))
 
+    def editor_origin(self):
+        return (self.web and getattr(self.server, 'editor', False)
+                and self.headers.get_all('Host') == [f'127.0.0.1:{self.server.server_port}']
+                and self.headers.get_all('Origin') == [EDITOR_ORIGIN]
+                and urlparse(self.path).path in EDITOR_ROUTES)
+
+    def pair_page(self, scope):
+        if (self.headers.get_all('Host') != [f'127.0.0.1:{self.server.server_port}']
+                or self.headers.get('Origin') or self.headers.get('Sec-Fetch-Mode') not in (None, 'navigate')):
+            return self.reject_request()
+        with self.server.pair_lock:
+            code = secrets.token_hex(16)
+            self.server.pair_codes[scope] = (code, time.monotonic() + 300)
+        self.pair_nonce = secrets.token_urlsafe(18)
+        destination = 'the RefLint sidebar in Word' if scope == 'Word' else 'RefLint at carbonmagics.com/reflint/'
+        page = (ASSETS / 'shared/pair.html').read_text(encoding='utf-8')
+        page = (page.replace('{{nonce}}', self.pair_nonce)
+                .replace('{{style}}', (ASSETS / 'shared/style.css').read_text(encoding='utf-8'))
+                .replace('{{destination}}', destination).replace('{{code}}', code)).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+
+    def pair_editor(self, payload, scope):
+        with self.server.pair_lock:
+            code, expiry = self.server.pair_codes.get(scope, ('', 0))
+            if (not code or time.monotonic() >= expiry or
+                    not hmac.compare_digest(str(payload.get('code')).encode(), code.encode())):
+                return self._json(401, {'error': 'Code expired or invalid. Get a new code.'})
+            del self.server.pair_codes[scope]
+            token = secrets.token_urlsafe(32)
+            self.server.editor_tokens[scope] = token
+        return self._json(200, {'token': token})
+
     def word_origin(self):
         origin = self.headers.get('Origin')
         if getattr(self.server, 'hosted', False):
@@ -190,7 +233,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
-        if self.web:
+        if getattr(self, 'pair_nonce', None):
+            nonce = self.pair_nonce
+            self.send_header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; "
+                             f"style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; base-uri 'none'")
+            self.pair_nonce = None
+        elif self.web:
             self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; "
                              "base-uri 'none'; form-action 'none'; object-src 'none'; connect-src 'self'")
         super().end_headers()
@@ -202,7 +250,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
         origin = self.headers.get('Origin')
-        if self.word_origin():
+        if self.word_origin() or self.editor_origin():
             self.send_header('Access-Control-Allow-Origin', origin)
             self.send_header('Vary', 'Origin')
         self.end_headers()
@@ -212,6 +260,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.web and not self.local_request():
             return self._json(403, {'error': 'Open RefLint on localhost.'})
         route = urlparse(self.path).path
+        if route in ('/pair', '/pair/word') and self.web and getattr(self.server, 'editor', False):
+            return self.pair_page('Word' if route == '/pair/word' else 'web')
+        if getattr(self.server, 'editor', False) and route != '/health':
+            return self._json(404, {'error': 'Open https://carbonmagics.com/reflint/ to review references.'})
         assets = {'/': ('taskpane.html', 'text/html; charset=utf-8'),
                   '/taskpane.html': ('taskpane.html', 'text/html; charset=utf-8'),
                   '/word/taskpane.js': ('word/taskpane.js', 'text/javascript; charset=utf-8'),
@@ -238,6 +290,7 @@ class Handler(BaseHTTPRequestHandler):
             assets['/web/web.js'] = ('web/web.js', 'text/javascript; charset=utf-8')
         if route == '/health':
             return self._json(200, {'status': 'ok',
+                                    'editor_bridge': getattr(self.server, 'editor', False),
                                     'instance': getattr(self.server, 'instance', None),
                                     'shortcut': getattr(self.server, 'shortcut', 'manual'),
                                     'ml_fallback_enabled': self.server.reference_type_fallback is not None,
@@ -255,6 +308,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = urlparse(self.path).path
+        remote = self.editor_origin()
+        if getattr(self.server, 'editor', False) and not remote:
+            return self.reject_request()
+        if remote and route not in ('/pair', '/pair/word'):
+            values = self.headers.get_all('Authorization', [])
+            with self.server.pair_lock:
+                tokens = self.server.editor_tokens.copy()
+            if len(values) != 1 or not any(
+                    (scope == 'web' and route != '/proposals' or scope == 'Word' and route in WORD_ROUTES)
+                    and hmac.compare_digest(values[0].encode(), ('Bearer ' + token).encode())
+                    for scope, token in tokens.items()):
+                return self.reject_request(401, 'Reconnect this laptop to RefLint.')
         if getattr(self.server, 'hosted', False):
             if not self.word_origin() or route not in ('/scan', '/extract', '/proposals'):
                 return self.reject_request()
@@ -270,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.web and (('Origin' in self.headers and not self.word_origin())
                              or self.headers.get_content_type() != 'application/json'):
             return self.reject_request()
-        if self.web and (not self.local_request() or self.headers.get_content_type() not in
+        if self.web and (not (remote or self.local_request()) or self.headers.get_content_type() not in
                          ('application/json', 'application/octet-stream')):
             return self.reject_request()
         if self.web and route in ('/document', '/export'):
@@ -283,7 +348,7 @@ class Handler(BaseHTTPRequestHandler):
                     or self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin')
                     or self.headers.get('X-RefLint-Instance') != self.server.instance):
                 return self.reject_request()
-        elif route not in ('/scan', '/proposals', '/extract', '/import', '/setup-check'):
+        elif not remote and route not in ('/scan', '/proposals', '/extract', '/import', '/setup-check'):
             return self._json(404, {'error': 'Not found'})
         if self.headers.get_content_type() != 'application/json':
             return self.reject_request(415, 'Send the scan request as JSON.')
@@ -296,6 +361,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('A JSON object is required.')
             if any(type(payload.get(flag, False)) is not bool for flag in ('online', 'search_titles')):
                 raise ValueError('Verification options must be true or false.')
+            if remote and route in ('/pair', '/pair/word'):
+                return self.pair_editor(payload, 'Word' if route == '/pair/word' else 'web')
             if route == '/quick-launch':
                 if payload not in ({'action': 'pin'}, {'action': 'desktop'}):
                     raise ValueError('Choose a supported shortcut action.')
@@ -356,7 +423,8 @@ class Handler(BaseHTTPRequestHandler):
             selections = json.loads(self.rfile.read(size))
             if not isinstance(selections, list):
                 raise ValueError('Choose changes before exporting.')
-            data = process(self.rfile.read(length-size), inspect, selections, web=True)
+            data = process(self.rfile.read(length-size), inspect, selections, web=True,
+                           disconnect_charts=self.headers.get_all('Disconnect-Charts') == ['yes'])
         except (json.JSONDecodeError, UnicodeError, RecursionError):
             return self._json(400, {'error': 'Invalid selection. Scan the document again.'})
         except (ValueError, TypeError, AttributeError, IndexError) as exc:
@@ -365,17 +433,26 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
+        if self.editor_origin():
+            self.send_header('Access-Control-Allow-Origin', EDITOR_ORIGIN)
+            self.send_header('Vary', 'Origin')
         self.end_headers()
         self.wfile.write(data)
 
     def do_OPTIONS(self):
-        if not self.word_origin():
+        remote = self.editor_origin()
+        if not remote and not self.word_origin():
             return self._json(403, {'error': 'Cross-origin access is disabled.'})
         self.send_response(204)
         self.send_header('Access-Control-Allow-Origin', self.headers['Origin'])
         self.send_header('Vary', 'Origin')
         self.send_header('Access-Control-Allow-Methods', 'POST, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+        headers = 'Content-Type, Authorization'
+        if remote:
+            headers += ', Check-Citations, Selection-Bytes, Disconnect-Charts'
+            if self.headers.get('Access-Control-Request-Private-Network') == 'true':
+                self.send_header('Access-Control-Allow-Private-Network', 'true')
+        self.send_header('Access-Control-Allow-Headers', headers)
         self.end_headers()
 
 
@@ -397,6 +474,7 @@ def main(argv=None, *, launch=False, fallback_port=False):
     parser.add_argument('--host', default=os.environ.get('HOST', '127.0.0.1'))
     parser.add_argument('--no-tls', action='store_true', help='Run plain HTTP behind a managed HTTPS proxy')
     parser.add_argument('--web', action='store_true', help='Open the local browser workflow on loopback')
+    parser.add_argument('--editor-bridge', action='store_true', help='Allow paired access from carbonmagics.com')
     parser.add_argument('--hosted', action='store_true', help='Require editor authentication for remote scans')
     parser.add_argument('--model', type=Path, default=DEFAULT_MODEL,
                         help='RefLint .npz classifier or trusted, version-matched .joblib file')
@@ -405,6 +483,8 @@ def main(argv=None, *, launch=False, fallback_port=False):
                         default=Path(os.environ.get('REFLINT_DOI_CACHE', str(DEFAULT_DOI_CACHE))),
                         help='Local SQLite cache for Crossref metadata')
     args = parser.parse_args(argv)
+    if args.editor_bridge and not args.web:
+        parser.error('Editor bridge requires local web mode.')
     if args.hosted and args.web:
         parser.error('Document uploads are local only.')
     if args.hosted and (len(os.environ.get('REFLINT_ACCESS_TOKEN', '').strip()) < 32
@@ -412,6 +492,8 @@ def main(argv=None, *, launch=False, fallback_port=False):
         parser.error('Hosted mode requires an editor access key and an allowed HTTPS origin.')
     if args.web:
         args.host, args.no_tls = '127.0.0.1', True
+        if args.editor_bridge and os.environ.get('REFLINT_CONTAINER') == '1':
+            args.host = '0.0.0.0'
     if not 0 <= args.port <= 65535:
         parser.error('Choose a port from 0 to 65535.')
     desktop = (args.web and launch and fallback_port and args.port == quick_launch.DEFAULT_PORT
@@ -445,6 +527,10 @@ def main(argv=None, *, launch=False, fallback_port=False):
         parser.error(f'Cannot start on {args.host}:{args.port}. Check for a running server '
                      f'or choose another port with --port. {exc}')
     server.web = args.web
+    server.editor = args.editor_bridge
+    server.pair_lock = Lock()
+    server.pair_codes = {}
+    server.editor_tokens = {}
     server.hosted = args.hosted
     server.access_token = os.environ.get('REFLINT_ACCESS_TOKEN', '').strip()
     server.word_origins = {value.strip() for value in os.environ.get('REFLINT_WORD_ORIGINS', '').split(',')
@@ -464,6 +550,18 @@ def main(argv=None, *, launch=False, fallback_port=False):
     address = f'{scheme}://{hostname}:{server.server_port}'
     print(f'RefLint: {address}', flush=True)
     with server:
+        if args.editor_bridge and os.environ.get('REFLINT_CONTAINER') == '1':
+            cert = Path('/tls/localhost.pem')
+            if cert.exists():
+                secure = WorkspaceServer((args.host, 8769), Handler)
+                secure.__dict__.update({key: value for key, value in vars(server).items()
+                                        if key in ('web', 'editor', 'pair_lock', 'pair_codes', 'editor_tokens',
+                                                   'hosted', 'word_origins', 'reference_type_fallback',
+                                                   'doi_titles', 'doi_cache')})
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.load_cert_chain(cert, cert.with_name('localhost-key.pem'))
+                secure.socket = context.wrap_socket(secure.socket, server_side=True)
+                Thread(target=secure.serve_forever, daemon=True).start()
         if desktop:
             server.shortcut = quick_launch.install_shortcut()
             quick_launch.remember_workspace(server)

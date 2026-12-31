@@ -7,6 +7,32 @@ const upload = byId('files');
 const textInput = byId('text');
 const exportStatus = byId('export-status');
 const scanSettings = byId('setup');
+const browserParser = window.REFLINT_BROWSER_CRF;
+let browserEngine;
+
+if (browserParser) {
+  byId('open-setup').hidden = byId('library').hidden = true;
+  byId('mode').textContent = 'Local processing';
+  byId('online-option').hidden = true;
+  byId('engine').replaceChildren(new Option('GROBID CRF · Browser', 'crf'));
+  byId('engine-hint').textContent = 'Runs in this browser without installation.';
+  byId('privacy-note').textContent = 'Documents stay on this device. Crossref verification is unavailable in this version.';
+  document.querySelector('main').inert = false;
+  const account = byId('account-menu');
+  account.disabled = false;
+  account.onclick = () => localAccount.start('Browser', () => {
+    if (lastScan) checkpoints.open();
+  });
+  button.disabled = true;
+  statusLine.textContent = 'Loading GROBID CRF…';
+  import(browserParser).then(module => module.load()).then(parser => {
+    browserEngine = parser;
+    statusLine.textContent = '';
+    button.disabled = false;
+  }).catch(() => {
+    statusLine.textContent = 'Could not load the browser parser. Reload the page and try again.';
+  });
+}
 
 function switchMode(paste) {
   pasteMode = paste;
@@ -85,6 +111,8 @@ function selectDocument() {
   lastScan = reports[picker.selectedIndex];
   byId('inspect-copy').hidden = !lastScan.rescan;
   exportStatus.textContent = '';
+  byId('chart-notice').hidden = !lastScan.charts;
+  byId('disconnect-chart').checked = false;
   byId('info').textContent = lastScan.name + ' · ' + lastScan.references.length + ' references · ' +
     lastScan.engine + (lastScan.file ? '' : ' · Text only');
   byId('download').textContent = lastScan.file ? 'Download Word copy' : 'Download text';
@@ -153,7 +181,15 @@ byId('cancel').onclick = () => running?.abort();
 async function readInput(file, signal, pasted = textInput.value) {
   const lines = file ? [] : pasted.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   if (!file && /^references\s*[:.]?$/i.test(lines[0])) lines.shift();
-  const response = await fetch(file ? '/document' : '/scan', {
+  if (browserParser) {
+    signal?.throwIfAborted();
+    const data = await browserEngine.read(file, lines, byId('check-body').checked);
+    signal?.throwIfAborted();
+    flagRepeats(data.references);
+    documentChecks(data, data.body);
+    return data;
+  }
+  const response = await referenceRequest(file ? '/document' : '/scan', {
     method: 'POST', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000),
     headers: {'Content-Type': file ? 'application/octet-stream' : 'application/json',
       ...(file && byId('check-body').checked ? {'Check-Citations': 'yes'} : {})},
@@ -187,7 +223,7 @@ button.onclick = async () => {
       try {
         const data = await readInput(file, running.signal);
         byId('meter').max = data.references.length;
-        await extractReferences(data, [], running);
+        if (!browserParser) await extractReferences(data, [], running);
         if (data.references.some(ref => !ref.extraction?.glassbox)) throw new Error('Incomplete review. Scan again.');
         reports.push({...data, file, name});
         picker.add(new Option(name, String(reports.length - 1)));
@@ -283,7 +319,7 @@ async function verifyCopy(data, file, name, text, onValidated) {
     throw new Error('The copy does not match the selected changes. Check the original.');
   }
   onValidated();
-  await extractReferences(copy);
+  if (!browserParser) await extractReferences(copy);
   const applied = data.references.flatMap(ref => selectedOps(ref).map(op =>
     ({reference: ref.reference_number, rule: op.rule, original: op.original, change: op.change,
       source: op.source, confidence: op.confidence})));
@@ -310,6 +346,9 @@ byId('download').onclick = async () => {
     const name = stem(data) + (data.file ? '-reviewed.docx' : '-reviewed.txt');
     if (!data.file) {
       text = data.references.map(ref => transformed(ref).map(p => p.text).join('')).join('\r\n');
+    } else if (browserParser) {
+      const bytes = await browserEngine.write(data, byId('disconnect-chart').checked);
+      file = new File([bytes], name, {type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
     } else {
       const choices = data.references.filter(ref => selectedOps(ref).length).map(ref => ({
         index: ref.paragraph_index, text: ref.text,
@@ -317,8 +356,9 @@ byId('download').onclick = async () => {
           ({rule, start, end, change, receipt}))
       }));
       const selection = new Blob([JSON.stringify(choices)]);
-      const response = await fetch('/export', {method: 'POST', signal: AbortSignal.timeout(60000), body: new Blob([selection, data.file]),
-        headers: {'Selection-Bytes': String(selection.size), 'Content-Type': 'application/octet-stream'}});
+      const response = await referenceRequest('/export', {method: 'POST', signal: AbortSignal.timeout(60000), body: new Blob([selection, data.file]),
+        headers: {'Selection-Bytes': String(selection.size), 'Content-Type': 'application/octet-stream',
+          ...(data.charts && byId('disconnect-chart').checked ? {'Disconnect-Charts': 'yes'} : {})}});
       if (!response.ok) await readReply(response);
       if (!response.headers.get('Content-Type')?.startsWith('application/vnd.openxmlformats-officedocument.wordprocessingml.document')) {
         throw new Error('The server did not return a Word file. Retry the download.');

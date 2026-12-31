@@ -1,6 +1,7 @@
 """Read and export an in-memory copy of an ordinary Word document."""
 from copy import deepcopy
 from io import BytesIO
+import re
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 from zlib import error as CompressionError
 
@@ -228,9 +229,33 @@ def parse_part(data):
     return node
 
 
-def validate_package(src):
+def detach_chart(src, name, relationships, rel, changes):
+    """Detach only a cached chart's file link, never an embedded or active object."""
+    match = re.fullmatch(r'word/charts/_rels/(chart[0-9]+\.xml)\.rels', name)
+    if not match or rel.get('Type') != OFFICE_NS + '/oleObject' or not rel.get('Target', '').lower().startswith('file:'):
+        return False
+    chart_name = 'word/charts/' + match[1]
+    chart = changes.get(chart_name)
+    if chart is None:
+        chart = parse_part(src.read(chart_name))
+    c = '{http://schemas.openxmlformats.org/drawingml/2006/chart}'
+    links = [node for node in chart.iter(c+'externalData') if node.get(RID) == rel.get('Id')]
+    refs = list(chart.iter(c+'numRef')) + list(chart.iter(c+'strRef'))
+    if (not rel.get('Id') or len(links) != 1 or links[0].getparent() is not chart or
+            any(node is not links[0] and node.get(RID) == rel.get('Id') for node in chart.iter()) or
+            not refs or any(not list(ref.iter(c+'pt')) for ref in refs)):
+        return False
+    chart.remove(links[0])
+    relationships.remove(rel)
+    changes[chart_name] = chart
+    changes[name] = relationships
+    return True
+
+
+def validate_package(src, *, allow_charts=False):
     """Check package parts before reading a manuscript or copying it back to Word."""
     seen = set()
+    changes = {}
     for name in src.namelist():
         part = name.casefold()
         if (part in seen or part.startswith('/') or '\\' in part or ':' in part
@@ -238,8 +263,12 @@ def validate_package(src):
             raise ValueError('Choose a Word document without embedded objects or ambiguous package parts.')
         seen.add(part)
         if part.endswith('.rels'):
-            for rel in parse_part(src.read(name)):
+            relationships = parse_part(src.read(name))
+            for rel in list(relationships):
                 kind = rel.get('Type', '').rsplit('/', 1)[-1].casefold()
+                if (allow_charts and kind == 'oleobject' and rel.get('TargetMode', '').lower() == 'external'
+                        and detach_chart(src, name, relationships, rel, changes)):
+                    continue
                 if (kind in ('vbaproject', 'oleobject', 'control', 'afchunk')
                         or (rel.get('TargetMode', '').lower() == 'external' and kind != 'hyperlink')):
                     raise ValueError('Remove linked resources or active objects before uploading this file.')
@@ -247,9 +276,63 @@ def validate_package(src):
     if any(any(key in n.get('ContentType', '').lower() for key in ('macroenabled', 'vbaproject', 'activex'))
            for n in types):
         raise ValueError('Choose a macro-free Word document.')
+    return changes
 
 
-def process(raw, scan, selections=None, *, web=False, citations=False):
+def reference_layout(p, styles):
+    """Read effective paragraph properties from direct formatting and named styles."""
+    props = p.find(W+'pPr')
+    style_node = props.find(W+'pStyle') if props is not None else None
+    style_id = style_node.get(W+'val') if style_node is not None else None
+    by_id = {style.get(W+'styleId'): style for style in styles.findall(W+'style')} if styles is not None else {}
+    style = by_id.get(style_id)
+    name_node = style.find(W+'name') if style is not None else None
+    name = name_node.get(W+'val', '') if name_node is not None else style_id or ''
+    layers = [props]
+    seen = set()
+    current = style
+    while current is not None and current.get(W+'styleId') not in seen:
+        seen.add(current.get(W+'styleId'))
+        layers.append(current.find(W+'pPr'))
+        parent = current.find(W+'basedOn')
+        current = by_id.get(parent.get(W+'val')) if parent is not None else None
+
+    def value(tag, attr):
+        for layer in layers:
+            node = layer.find(W+tag) if layer is not None else None
+            if node is not None and node.get(W+attr) is not None:
+                return node.get(W+attr)
+        return None
+
+    def near(raw, expected):
+        try:
+            return abs(int(raw) - expected) <= 2
+        except (TypeError, ValueError):
+            return False
+
+    issues = []
+    def add(message, suggestion):
+        issues.append(dict(rule_id='REFERENCE_PARAGRAPH_LAYOUT', severity='warning', start=None, end=None,
+                           message=message, suggestion=suggestion, color='blue'))
+
+    if not name or not re.fullmatch(r'(?:92[. _-]*)?reference[ _-]*text', name, re.I):
+        add('Reference paragraph style differs or could not be read', 'Check 92. Reference text')
+    hanging = value('ind', 'hanging')
+    left = value('ind', 'left') or value('ind', 'start')
+    first = value('ind', 'firstLine')
+    if not near(hanging, 425) or (left is not None and not near(left, 0)) or (first is not None and not near(first, 0)):
+        add('Reference indentation differs', 'Left 0 cm, hanging 0.75 cm')
+    before, after = value('spacing', 'before'), value('spacing', 'after')
+    if (before is not None and not near(before, 0)) or not near(after, 60):
+        add('Reference paragraph spacing differs', 'Before 0 pt, after 3 pt')
+    tabs = next((layer.find(W+'tabs') for layer in layers
+                 if layer is not None and layer.find(W+'tabs') is not None), None)
+    if tabs is None or not any(tab.get(W+'val') == 'left' and near(tab.get(W+'pos'), 425) for tab in tabs):
+        add('Reference tab stop differs or is unavailable', 'Left tab stop at 0.75 cm')
+    return issues
+
+
+def process(raw, scan, selections=None, *, web=False, citations=False, disconnect_charts=False):
     """Verify each selected plan against its source or replay a local operation."""
     if not raw or len(raw) > MAX_FILE:
         raise ValueError('Choose a non-empty .docx file up to 20 MB.')
@@ -263,7 +346,9 @@ def process(raw, scan, selections=None, *, web=False, citations=False):
                     or sum(i.file_size for i in src.infolist()) > MAX_EXPANDED
                     or src.getinfo(DOC).file_size > 12*1024*1024):
                 raise ValueError('Choose a standard, unsigned .docx file without macros or encryption.')
-            validate_package(src)
+            charts = validate_package(src, allow_charts=web)
+            if charts and selections is not None and not disconnect_charts:
+                raise ValueError('Approve disconnecting the linked chart before downloading.')
             key = document_key(raw) if web else None
             doc = parse_part(src.read(DOC))
             rels = parse_part(src.read(RELS)) if RELS in names else xml.Element(
@@ -272,6 +357,7 @@ def process(raw, scan, selections=None, *, web=False, citations=False):
             if doc.find(W+'body') is None:
                 raise ValueError('Unsupported Word document structure.')
             paragraphs = doc.find(W+'body').findall(W+'p')
+            styles = parse_part(src.read('word/styles.xml')) if 'word/styles.xml' in names else None
             inputs = []
             for p in paragraphs:
                 item = dict(zip(('text', 'italics'), read_paragraph(p)))
@@ -283,6 +369,8 @@ def process(raw, scan, selections=None, *, web=False, citations=False):
             report = scan(inputs)
             refs = report['references']
             if selections is None:
+                if charts:
+                    report['charts'] = len(charts) // 2
                 if citations and refs:
                     end = refs[0]['paragraph_index']
                     while end and not inputs[end - 1]['text']:
@@ -290,6 +378,9 @@ def process(raw, scan, selections=None, *, web=False, citations=False):
                     report['body'] = [p['text'] for p in inputs[:max(0, end - 1)]]
                 for ref in refs:
                     idx = ref['paragraph_index']
+                    layout = reference_layout(paragraphs[idx], styles)
+                    ref['findings'].extend(layout)
+                    report['summary']['warnings'] += len(layout)
                     ref['italics'] = inputs[idx]['italics']
                     ref['links'] = hyperlinks(paragraphs[idx], targets)
                     if web:
@@ -336,7 +427,7 @@ def process(raw, scan, selections=None, *, web=False, citations=False):
                     changes.append(change)
                 apply_changes(paragraphs[idx], changes, rels)
             out = BytesIO()
-            parts = {DOC: doc}
+            parts = {DOC: doc, **charts}
             if target_map(rels) != targets:
                 parts[RELS] = rels
             with ZipFile(out, 'w', ZIP_DEFLATED) as dst:

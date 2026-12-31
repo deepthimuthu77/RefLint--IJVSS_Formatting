@@ -89,6 +89,7 @@ function renderSummary() {
   summary.classList.remove('expanded');
   historyButtons();
   showCitationReport();
+  if (typeof showManuscriptChecklist === 'function') showManuscriptChecklist();
   const reviewed = lastScan.references.filter(ref => ref.done).length;
   const needsAction = lastScan.references.filter(ref => matchesFilter(ref, 'action')).length;
   const verification = lastScan.references.filter(ref => matchesFilter(ref, 'verification')).length;

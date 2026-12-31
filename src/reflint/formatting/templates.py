@@ -639,16 +639,22 @@ class Plan:
                     return
             self.hold('Confirm the conference name for ' + self.fields['paper_id'])
             return
-        if name.startswith('Proc.') or self.row['doi_status'] in ('conflict', 'uncertain'):
+        if self.row['doi_status'] in ('conflict', 'uncertain'):
             return
-        short = re.sub(r'^Proceedings(?: of(?: the)?)?\s+', '', name, flags=re.I)
+        short = re.sub(r'^(?:Proceedings(?: of(?: the)?)?|Proc\.)\s+', '', name, flags=re.I)
+        terms = {'conference': 'Conf.', 'international': 'Int.', 'engineering': 'Engg.',
+                 'science': 'Sci.', 'technology': 'Tech.'}
+        short = re.sub(r'\b[^\W\d_]+\b', lambda m: terms.get(m[0].casefold(), m[0]), short)
+        proposed = 'Proc. ' + short
+        if proposed == name:
+            return
         self.remove('CONFERENCE_ITALICS')
         self.offer(
             'CONFERENCE_PREFIX',
             'Use Proc. and italicise the conference name',
             self.spans['conference'],
             ['conference'],
-            replacement='Proc. ' + short,
+            replacement=proposed,
             italic=True if self.flags is not None else None,
         )
 
@@ -741,7 +747,7 @@ class Plan:
                     self.journal()
                 elif self.kind == 'conference':
                     self.conference()
-                elif self.kind == 'book':
+                elif self.kind in ('book', 'thesis', 'book-chapter', 'report'):
                     self.book()
             self.checked_records()
             self.identifier()

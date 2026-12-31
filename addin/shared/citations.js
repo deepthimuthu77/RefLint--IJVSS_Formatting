@@ -152,3 +152,18 @@ function showCitationReport() {
   }
   draw();
 }
+
+function showManuscriptChecklist() {
+  const panel = byId('manuscript-checklist');
+  if (!panel) return;
+  const items = lastScan?.manuscriptReport;
+  panel.replaceChildren();
+  panel.hidden = !items;
+  if (!items) return;
+  panel.append(element('summary', 'IJVSS submission checklist'),
+    element('p', 'Text found indicates a possible match. Confirm each item against the manuscript and journal template.', 'hint'));
+  for (const item of items) {
+    const status = item.evidence === null ? 'Review' : item.evidence ? 'Text found' : 'Not found';
+    panel.append(element('p', status + ' · ' + item.name + ' — ' + item.instruction, 'finding'));
+  }
+}

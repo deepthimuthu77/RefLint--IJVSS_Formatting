@@ -860,6 +860,98 @@ async function confirmWordFormatting(batch, rows) {
   return confirmed;
 }
 
+// Resolve paragraph properties from Word's exported styles and direct formatting.
+function referenceParagraphLayout(xml) {
+  if (!xml) return null;
+  const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const body = doc.getElementsByTagNameNS(ns, 'body')[0];
+  const paragraphs = body?.getElementsByTagNameNS(ns, 'p');
+  if (paragraphs?.length !== 1 || doc.getElementsByTagName('parsererror').length) return null;
+  const child = (node, name) => Array.from(node?.children || []).find(n => n.namespaceURI === ns && n.localName === name);
+  const attr = (node, name = 'val') => node?.getAttributeNS(ns, name);
+  const properties = child(paragraphs[0], 'pPr');
+  const styleId = attr(child(properties, 'pStyle'));
+  const styles = Array.from(doc.getElementsByTagNameNS(ns, 'style'));
+  const byId = new Map(styles.map(style => [attr(style, 'styleId'), style]));
+  const style = byId.get(styleId);
+  const name = attr(child(style, 'name')) || styleId || '';
+  const layers = [];
+  const seen = new Set();
+  let current = style;
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    layers.push(child(current, 'pPr'));
+    current = byId.get(attr(child(current, 'basedOn')));
+  }
+  layers.unshift(properties);
+  const property = (element, key) => {
+    for (const layer of layers) {
+      const value = attr(child(layer, element), key);
+      if (value !== null && value !== undefined && value !== '') return value;
+    }
+    return null;
+  };
+  const issues = [];
+  const add = (message, expected) => issues.push({message, expected});
+  if (!name) add('Reference paragraph style could not be read', 'Check 92. Reference text');
+  else if (!/^(?:92[. _-]*reference[ _-]*text|reference[ _-]*text)$/i.test(name))
+    add('Reference paragraph style differs', '92. Reference text');
+  const twips = cm => Math.round(cm * 1440 / 2.54);
+  const near = (value, expected) => value !== null && Math.abs(Number(value) - expected) <= 2;
+  const hanging = property('ind', 'hanging');
+  const left = property('ind', 'left') || property('ind', 'start');
+  const first = property('ind', 'firstLine');
+  if (!near(hanging, twips(.75)) || (left !== null && !near(left, 0)) || (first !== null && !near(first, 0)))
+    add('Reference indentation differs', 'Left 0 cm, hanging 0.75 cm');
+  const before = property('spacing', 'before');
+  const after = property('spacing', 'after');
+  if ((before !== null && !near(before, 0)) || !near(after, 60))
+    add('Reference paragraph spacing differs', 'Before 0 pt, after 3 pt');
+  const tabs = layers.map(layer => child(layer, 'tabs')).find(Boolean);
+  const stops = Array.from(tabs?.children || []).filter(n => attr(n, 'val') !== 'clear');
+  if (!stops.some(stop => attr(stop, 'val') === 'left' && near(attr(stop, 'pos'), twips(.75))))
+    add('Reference tab stop differs or is unavailable', 'Left tab stop at 0.75 cm');
+  return issues;
+}
+
+function addReferenceLayoutFindings(ref, paragraph, summary) {
+  const issues = paragraph.layoutIssues ?? [
+    {message: 'Reference paragraph formatting could not be read', expected: 'Check style, indentation, spacing and tabs'}
+  ];
+  for (const issue of issues) {
+    ref.findings.push({rule_id: 'REFERENCE_PARAGRAPH_LAYOUT', severity: 'warning',
+      start: null, end: null, message: issue.message, suggestion: issue.expected, color: 'blue'});
+    if (summary) summary.warnings++;
+  }
+}
+
+function manuscriptChecklist(paragraphs, referenceHeading) {
+  const text = paragraphs.join('\n');
+  const present = pattern => pattern.test(text);
+  const check = (name, evidence, instruction) => ({name, evidence, instruction});
+  return [
+    check('Journal format', null, 'Check the manuscript against the journal template.'),
+    check('Author names', null, 'Confirm names and order against the submission.'),
+    check('Author affiliations', null, 'Confirm affiliations for every author.'),
+    check('Corresponding author email', present(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/), 'Verify the corresponding author and email.'),
+    check('Abstract relevance', present(/(?:^|\n)\s*abstract\b/i), 'Read the abstract for relevance to the paper.'),
+    check('Keywords', present(/(?:^|\n)\s*key\s*words?\b/i), 'Verify keywords are present and appropriate.'),
+    check('Heading order', null, 'Review section and subsection order.'),
+    check('Figure and table titles', present(/(?:^|\n)\s*(?:fig(?:ure)?\.?|table)\s*\d+/i), 'Confirm every figure and table has a caption.'),
+    check('Editable tables', null, 'Confirm tables are editable Word tables.'),
+    check('Figure and table mentions', null, 'Match each caption number to its mention in the text.'),
+    check('Editable equations', null, 'Confirm equations use editable math objects.'),
+    check('In-text references', null, 'Use the citation report and review unsupported citation styles.'),
+    check('Reference field order', null, 'Review the per-reference findings and metadata evidence.'),
+    check('Reference paragraph layout', referenceHeading.blankBefore, 'Check the blank line before References, style 92, 0.75 cm hanging and tab stop, and 3 pt after.'),
+    check('DOI hyperlinks', null, 'Review DOI verification and link targets for each reference.'),
+    check('Duplicate references', null, 'Review repeated DOI and similar reference findings.'),
+    check('Page numbering and spacing', null, 'Check page numbers, paragraph spacing and 1.25 cm top and bottom settings in Word.'),
+    check('Page layout', null, 'Check A4, margins and column widths against the template.')
+  ];
+}
+
 async function readReferences(context, selected = null) {
   const collection = context.document.body.paragraphs;
   collection.load('items/text,items/styleBuiltIn');
@@ -875,6 +967,10 @@ async function readReferences(context, selected = null) {
 
   // Blank entries preserve the original Word paragraph indexes for Go to reference and markup.
   const paragraphs = Array(heading).fill('');
+  const bodyText = collection.items.slice(0, heading).map(p => p.text);
+  paragraphs.manuscriptReport = manuscriptChecklist(bodyText, {
+    blankBefore: heading > 0 && !collection.items[heading - 1].text.trim()
+  });
   if (document.getElementById('check-body').checked) paragraphs.body = collection.items.slice(0, heading).map(p => p.text);
   paragraphs.push(collection.items[heading].text);
   const ranges = [];
@@ -920,7 +1016,7 @@ async function readReferences(context, selected = null) {
       }
       let codeUnit = 0;
       const barriers = xml && !(canMarkup && hasMarkup()) ? wordBarriers(xml.value, text) : [];
-      paragraphs[index] = {text, barriers, links: xml ? wordLinks(xml.value) : null, italics: Array.from(text, (char, index) => {
+      paragraphs[index] = {text, barriers, layoutIssues: referenceParagraphLayout(xml?.value), links: xml ? wordLinks(xml.value) : null, italics: Array.from(text, (char, index) => {
         const italic = flags?.[index] ?? italics[codeUnit];
         codeUnit += char.length;
         return italic;
@@ -970,6 +1066,7 @@ async function scanParagraphs(paragraphs) {
         throw new Error('Word paragraph positions could not be verified. Scan again.');
       }
       ref.paragraph_index = index;
+      addReferenceLayoutFindings(ref, paragraphs[index], result.summary);
       if (paragraphs[index].barriers === null) ref.protected = 'Protected or complex Word content. Check it manually.';
       else ref.barriers = paragraphs[index].barriers;
       ref.reference_number = offset + i + 1;
@@ -1094,6 +1191,7 @@ async function scanWord(resume) {
       const paragraphs = await Word.run(readReferences);
       data = await scanParagraphs(paragraphs);
       data.body = paragraphs.body;
+      data.manuscriptReport = paragraphs.manuscriptReport;
       if (engine.value) {
         try { await extractReferences(data, paragraphs); }
         catch (error) {

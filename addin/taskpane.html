@@ -11,13 +11,13 @@
 <script src="/config.js"></script>
 <script defer src="/word/review.js"></script>
 <script defer src="/shared/client.js?v=italic-readback-4"></script>
-<script defer src="/shared/workspace.js"></script>
+<script defer src="/shared/workspace.js?v=manual-1"></script>
 <script defer src="/shared/approvals.js"></script>
-<script defer src="/shared/citations.js"></script>
+<script defer src="/shared/citations.js?v=manual-1"></script>
 <script defer src="/shared/library.js"></script>
 <script defer src="/shared/session.js"></script>
 <script defer src="/shared/interaction.js"></script>
-<script defer src="/word/taskpane.js?v=italic-readback-4"></script>
+<script defer src="/word/taskpane.js?v=manual-1"></script>
 <script defer src="/shared/onboarding.js"></script>
 <script defer src="/shared/vault.js"></script>
 <script defer src="/shared/account.js"></script>
@@ -48,7 +48,7 @@
 </select>
 <p class="hint">Local works out of the box. GROBID needs a running service. CRF uses less memory.</p>
 <button id="setup-engine" class="link" hidden>Set up GROBID</button>
-<label><input id="check-body" type="checkbox" autocomplete="off">Match in-text citations locally (Word documents)</label>
+<label><input id="check-body" type="checkbox" checked autocomplete="off">Match in-text citations locally (Word documents)</label>
 <label id="online-option"><input id="online" type="checkbox" autocomplete="off" aria-controls="search-option">Verify printed DOIs with Crossref</label>
 <label id="search-option" hidden><input id="search-titles" type="checkbox" autocomplete="off">Also search by title for missing DOIs</label>
 <p class="hint">Online checks send the selected details to Crossref and cache results locally.</p>
@@ -98,6 +98,7 @@
     </div>
     <div class="summary-row"><div id="summary" role="group" aria-label="Filter references"></div><button id="more-filters" class="link" type="button" hidden>More filters</button></div>
   </div>
+  <details class="panel controls" id="manuscript-checklist" hidden></details>
   <details class="panel controls" id="citation-report" hidden></details>
   <div id="review-feedback" class="row" role="status" hidden></div>
   <div class="split">

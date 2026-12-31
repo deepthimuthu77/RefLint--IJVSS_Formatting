@@ -1,0 +1,6 @@
+**
+!Dockerfile
+!src/reflint/**/*.py
+!src/reflint/ijvss_rules.json
+!addin/shared/pair.html
+!addin/shared/style.css

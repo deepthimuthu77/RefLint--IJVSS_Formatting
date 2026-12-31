@@ -1,6 +1,6 @@
 import json
 from io import BytesIO
-from threading import Thread
+from threading import Lock, Thread
 from unittest import TestCase
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
@@ -156,6 +156,39 @@ class LocalWebTests(TestCase):
         self.addCleanup(server.shutdown)
         self.client = HTTPConnection(*server.server_address, timeout=5)
         self.addCleanup(self.client.close)
+
+    def test_editor_bridge_requires_single_use_pairing(self):
+        self.server.editor = True
+        self.server.pair_lock = Lock()
+        self.server.editor_tokens = {}
+        self.server.pair_codes = {}
+        origin = 'https://carbonmagics.com'
+        headers = {'Origin': origin, 'Content-Type': 'application/json'}
+
+        def post(path, body, values):
+            self.client.request('POST', path, body, values)
+            response = self.client.getresponse()
+            return response.status, json.load(response)
+
+        self.assertEqual(post('/document', b'file', headers)[0], 401)
+        self.assertEqual(post('/pair', '{}', {**headers, 'Origin': 'https://other.example'})[0], 403)
+        self.client.request('GET', '/pair')
+        code = self.client.getresponse().read().split(b'<pre>')[1].split(b'</pre>')[0].decode()
+        payload = json.dumps({'code': code})
+        status, result = post('/pair', payload, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(post('/pair', payload, headers)[0], 401)
+        headers['Authorization'] = 'Bearer ' + result['token']
+        self.assertEqual(post('/quick-launch', '{}', headers)[0], 403)
+        self.client.request('GET', '/pair/word')
+        word_code = self.client.getresponse().read().split(b'<pre>')[1].split(b'</pre>')[0].decode()
+        status, word = post('/pair/word', json.dumps({'code': word_code}), headers)
+        self.assertEqual(status, 200)
+        word_headers = {**headers, 'Authorization': 'Bearer ' + word['token']}
+        self.assertEqual(post('/document', document(), word_headers)[0], 401)
+        self.assertEqual(post('/scan', json.dumps({'paragraphs': ['References', TEXT]}), word_headers)[0], 200)
+        self.assertEqual(post('/proposals', '{}', headers)[0], 401)
+        self.assertEqual(post('/document', document(), {**headers, 'Content-Type': 'application/octet-stream'})[0], 200)
 
     def test_hosted_scan_requires_key_and_approved_origin(self):
         self.server.web = False

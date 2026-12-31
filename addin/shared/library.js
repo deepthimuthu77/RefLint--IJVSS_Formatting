@@ -62,11 +62,12 @@ libraryInput.onchange = async () => {
       throw new Error('Choose a non-empty .bib, .ris or .json file up to 1 MB.');
     }
     const endpoint = new URL('/import', window.REFLINT_API_BASE || location.origin);
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)) {
+    if (!window.reflintLaptop && !['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)) {
       throw new Error('Use the local RefLint server to import private libraries.');
     }
     const content = new TextDecoder('utf-8', {fatal: true}).decode(await file.arrayBuffer());
-    const response = await fetch(endpoint, {method: 'POST', signal: AbortSignal.timeout(30000),
+    const send = window.reflintLaptop || fetch;
+    const response = await send(window.reflintLaptop ? '/import' : endpoint, {method: 'POST', signal: AbortSignal.timeout(30000),
       headers: {'Content-Type': 'application/json'}, redirect: 'error', body: JSON.stringify({format, content})});
     const result = await readReply(response);
     if (!result.records?.length) throw new Error('The library contained no readable references.');

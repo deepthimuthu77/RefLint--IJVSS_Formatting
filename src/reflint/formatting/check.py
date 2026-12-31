@@ -86,7 +86,7 @@ JOURNALS.update({
 JOURNAL_TERM_ABBREVIATIONS = {
     'journal': 'J.', 'applications': 'Apps.', 'engineering': 'Engg.',
     'mechanical': 'Mech.', 'science': 'Sci.', 'sciences': 'Sci.',
-    'technology': 'Technol.', 'international': 'Int.', 'advanced': 'Adv.',
+    'technology': 'Tech.', 'international': 'Int.', 'advanced': 'Adv.',
     'materials': 'Mater.', 'composites': 'Compos.', 'manufacturing': 'Manuf.',
     'structural': 'Struct.', 'infrastructure': 'Infrastruct.', 'research': 'Res.',
     'electronics': 'Electron.', 'electrical': 'Electr.', 'computational': 'Comput.',

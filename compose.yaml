@@ -1,7 +1,27 @@
 services:
   crf:
+    restart: unless-stopped
     image: lfoppiano/grobid@sha256:232e927cebd8e1059bc530d58ee9143b3f65eff02a05d64e74aca813640ff9b3
     ports: ["127.0.0.1:18070:8070"]
   deep:
+    restart: unless-stopped
     image: lfoppiano/grobid@sha256:ff89717b03b80da7fcb99c2d662c268c376a5ae8308748255806908856c92516
     ports: ["127.0.0.1:18071:8070"]
+  editor:
+    profiles: ["editor"]
+    build: .
+    restart: unless-stopped
+    depends_on: [crf, deep]
+    healthcheck:
+      test: ["CMD", "python", "-m", "reflint.container_health"]
+      interval: 5s
+      timeout: 8s
+      retries: 12
+      start_period: 5m
+    ports: ["127.0.0.1:8767:8767", "127.0.0.1:8769:8769"]
+    volumes:
+      - editor-data:/app/data
+      - editor-tls:/tls:ro
+volumes:
+  editor-data:
+  editor-tls:

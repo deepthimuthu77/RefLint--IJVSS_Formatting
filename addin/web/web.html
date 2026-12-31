@@ -83,7 +83,7 @@
 <p class="hint" id="engine-hint">Runs on this computer. No additional setup needed.</p>
 <button id="setup-engine" class="link" hidden>Set up GROBID</button>
 <h3>Verification</h3>
-<label><input id="check-body" type="checkbox" autocomplete="off">Match in-text citations locally (Word documents)</label>
+<label><input id="check-body" type="checkbox" checked autocomplete="off">Match in-text citations locally (Word documents)</label>
 <label id="online-option"><input id="online" type="checkbox" autocomplete="off" aria-controls="search-option">Verify printed DOIs with Crossref</label>
 <label id="search-option" hidden><input id="search-titles" type="checkbox" autocomplete="off">Also search by title for missing DOIs</label>
 <p class="hint" id="privacy-note">Offline by default. Online checks send selected details to Crossref and cache results locally.</p>
@@ -105,6 +105,9 @@
       <span id="selected" role="status"></span><button id="undo-review" title="Undo review decision" aria-label="Undo review decision" disabled>↶</button>
     <button id="redo-review" title="Redo review decision" aria-label="Redo review decision" disabled>↷</button><button id="select-minor">Select safe punctuation</button><button id="reset-selection">Clear selection</button>
     </div>
+    <label id="chart-notice" hidden><input type="checkbox" id="disconnect-chart">
+      Keep the chart’s saved values and disconnect its external file in the downloaded copy. The chart will no longer refresh from that file.
+    </label>
     <p id="export-status" role="status"></p>
     <button id="inspect-copy" hidden>Review the downloaded copy</button>
   </div>

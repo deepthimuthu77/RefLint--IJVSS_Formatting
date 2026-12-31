@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RefLint · Connect this laptop</title>
+  <style nonce="{{nonce}}">
+    {{style}}
+    main.wrap { max-width: 560px; }
+    pre { font: 600 1rem/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+      background: var(--wash); color: var(--brand); padding: 16px; border-radius: 9px; user-select: all; }
+    #feedback { min-height: 1.5em; }
+  </style>
+</head>
+<body>
+  <header><div class="wrap row"><div class="brand">RefLint <span>IJVSS</span></div>
+    <span class="badge">Local service ready</span></div></header>
+  <main class="wrap">
+    <section class="panel">
+      <h1>Connect this laptop</h1>
+      <p class="lead">In {{destination}}, select <strong>Connect laptop</strong>, paste this code and select <strong>Connect</strong>.</p>
+      <pre>{{code}}</pre>
+      <div class="row">
+        <button class="primary" id="copy">Copy code</button>
+        <button id="refresh">Get a new code</button>
+      </div>
+      <p class="hint" id="feedback" role="status">Valid for five minutes and one connection.</p>
+    </section>
+  </main>
+  <script nonce="{{nonce}}">
+    const copy = document.getElementById('copy');
+    const feedback = document.getElementById('feedback');
+    const code = document.querySelector('pre');
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        feedback.textContent = 'Copied. Return to RefLint and paste the code.';
+      } catch {
+        feedback.textContent = 'Select the code and copy it manually.';
+      }
+    };
+    document.getElementById('refresh').onclick = () => location.reload();
+    setTimeout(() => {
+      copy.disabled = true;
+      code.hidden = true;
+      feedback.textContent = 'Code expired. Get a new code to connect.';
+    }, 300000);
+  </script>
+</body>
+</html>
