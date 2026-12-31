@@ -11,7 +11,7 @@
 <p align="center">
   <a href="#quickstart">Quickstart</a> ·
   <a href="docs/walkthrough/README.md">Walkthrough</a> ·
-  <a href="#onboarding-options">Onboarding</a> ·
+  <a href="#local-python-workspace">Local development</a> ·
   <a href="#command-line">CLI</a> ·
   <a href="#word-add-in">Word add-in</a> ·
   <a href="#privacy">Privacy</a> ·
@@ -23,15 +23,75 @@ RefLint checks bibliographies for the *International Journal of Vehicle Structur
 (IJVSS). It shows each proposed edit beside the original text and explains which rule
 triggered it. You can fix punctuation while leaving a disputed DOI open for verification.
 
-The built-in parser runs locally. Crossref lookups and both GROBID engines are optional.
+The [hosted editor](https://carbonmagics.com/reflint/) loads from Hostinger.
+Docker runs the document processing service and both GROBID models on the editor’s
+computer. Crossref verification is optional.
 
 ![RefLint showing five example references, with two punctuation fixes selected and a side-by-side preview](docs/review.png)
 
-**[Follow the screenshot walkthrough](docs/walkthrough/README.md)** to see setup,
+**[For the local Python workspace, follow the screenshot walkthrough](docs/walkthrough/README.md)** to see setup,
 batch approval, recovery and a DOCX rescan in Chrome. To browse offline, open
 `docs/walkthrough/Walkthrough.html` in the extracted project folder.
 
 ## Quickstart
+
+### Windows editors
+
+1. Install Docker Desktop with Linux containers. Use WSL 2 or, on supported
+   editions, Hyper-V. See the [Windows setup guide](docs/windows-editor.md).
+2. Extract the Windows editor kit, then extract the installer ZIP inside it.
+   With Docker running, double-click **Install RefLint.cmd**. The first setup
+   downloads the models and builds the editor. Python and pip run in Docker.
+3. Wait for **RefLint, CRF and deep learning are ready**, then close the installer.
+   Docker restarts the containers when its engine starts unless you stopped them.
+4. In Edge or Chrome, open [RefLint](https://carbonmagics.com/reflint/).
+   Choose **Connect laptop** and [get a web code](http://127.0.0.1:8767/pair).
+   Copy it into the editor, select **Connect** and allow local network access
+   if prompted. Codes expire after five minutes and work once per connection.
+5. Choose a DOCX, select a parser and scan. Review the suggestions, approve
+   individual edits and select **Download Word copy**. RefLint rescans the copy.
+   You can open it in Word without installing the sidebar.
+
+### Docker from a checkout
+
+With Docker Desktop running, use the project root. On Windows the installer
+uses the project name `reflint`. If you already use another Compose project
+for RefLint, reuse its name to avoid port conflicts.
+
+```sh
+docker compose -p reflint up -d --build --wait --wait-timeout 600 editor
+docker compose -p reflint exec -T editor python -m reflint.container_health
+```
+
+The [Compose configuration](compose.yaml) starts `editor` on loopback port
+8767 and the `crf` and `deep` services on 18070 and 18071. The editor also
+supports HTTPS on 8769 when a trusted laptop certificate is configured.
+See [Windows HTTPS setup](docs/windows-editor.md#optional-local-https-with-mkcert).
+To stop the services, run `docker compose -p reflint stop editor crf deep`.
+
+All three parser choices use the same IJVSS checks, including punctuation and
+italics where formatting is available. Local uses rules. CRF or deep learning
+adds field extraction from one selected GROBID model. The Docker editor
+disables the optional logistic regression classifier.
+
+### Build the deployment packages
+
+Run `python3 hostinger/build.py` from the repository root. This packaging step
+uses Python on the build machine. It creates the following files.
+
+- `outputs/standalone-packages/RefLint-Hostinger.zip` contains the website and
+  Word pane. Deploy the contents directly under `public_html/reflint/`.
+- `outputs/standalone-packages/RefLint-Windows-editor.zip` contains the Docker
+  installer, source files and hosted Word manifest.
+- `outputs/RefLint-Word.xml` is the standalone hosted manifest.
+
+The illustrated editor kit is assembled separately. Keep manuscripts and
+installer packages outside the public website.
+
+## Local Python workspace
+
+The following setup is for running the standalone editor from source.
+Stop the Docker editor first because both use port 8767 by default.
 
 **Start with the browser.** You need Python 3.11 and an internet connection
 for the first installation. Word, Docker, Node.js and API keys are optional.
@@ -104,7 +164,7 @@ These screens show the Windows recommendations. Select either image to enlarge i
 | Workspace | When to choose it |
 | --- | --- |
 | **Browser workspace** | Paste references or upload DOCX files. Review changes in a table and download a separate copy. |
-| **Microsoft Word** | Work through references inside an open document. The wizard walks you through the local certificate and [Word add-in](#word-add-in) on Windows or macOS. |
+| **Microsoft Word** | Work through references inside an open document. The wizard walks you through the local certificate and [local Word add-in](#local-word-development) on Windows or macOS. |
 | **Both workspaces** | Use the browser for batches and Word for individual edits. Choose **Set up Word later** to start in the browser immediately. |
 
 A parser identifies the authors, title, year and other fields. All four options
@@ -422,6 +482,22 @@ scan. Stop the containers with `docker compose stop crf deep` to free memory.
 
 ### Word add-in
 
+### Hosted sidebar
+
+Start the Docker services and use **RefLint-Word.xml** from the installer.
+It points to the [hosted task pane](https://carbonmagics.com/reflint/taskpane.html).
+For Word for the web, open a test copy and choose **Home → Add-ins → More
+Add-ins → My Add-ins → Manage My Add-ins → Upload My Add-in** if available.
+For desktop Word, use IT deployment or the trusted catalog described in the
+[Windows guide](docs/windows-editor.md#word-desktop-on-windows).
+
+Select **Connect laptop** and use a [Word code](http://127.0.0.1:8767/pair/word).
+The web editor uses a separate code. If the sidebar shows localhost:8765,
+check which manifest is installed. Test the hosted sidebar in your Word
+environment before rollout.
+
+### Local Word development
+
 The [Word manifest](addin/manifest.xml) points to `https://localhost:8765`.
 Run the HTTPS service separately from the browser workspace.
 On Linux and other Unix systems, use the browser to review DOCX files and
@@ -431,7 +507,7 @@ download corrected copies.
 <summary><strong>Set up the add-in for local testing on Windows</strong></summary>
 
 Install [mkcert](https://github.com/FiloSottile/mkcert) and use the environment
-from the quickstart. The command `mkcert -install` adds a local certificate authority
+from the local Python workspace. The command `mkcert -install` adds a local certificate authority
 to your trust store. Follow your organization's certificate policy.
 
 ~~~powershell
@@ -487,6 +563,12 @@ you apply or clear RefLint's tracked markup.
 
 ## Privacy
 
+The hosted page needs internet access to load. The browser sends documents to
+the paired laptop service for processing. Opening a downloaded copy in Word
+for the web uploads that copy to Microsoft. Docker keeps its Crossref cache
+in the editor data volume.
+
+
 | Setting | Where the data goes |
 | --- | --- |
 | Default local scan | The parser runs on your computer. The browser connects to a loopback server. Word loads Office.js from Microsoft. |
@@ -505,10 +587,12 @@ records after 24 hours. Offline checks can use cached DOI titles.
 
 | Symptom | What to check |
 | --- | --- |
+| Pairing page returns `Not found` | Check [health](http://127.0.0.1:8767/health) for `"editor_bridge": true`. Stop any older local workspace on that port and start the Docker editor. |
+| Code opens but pairing fails | Allow local network access for carbonmagics.com, reload and use a fresh code. Check the optional HTTPS setup if required. |
 | `No module named reflint` | Run from the repository root with the virtual environment active and `PYTHONPATH` set to `src`. |
 | The browser shows an older version | Stop the previous server and restart on the same address to retain access to your local account. |
 | Classifier unavailable or an old version warning persists | Stop the previous server. Check that `data/reference_type_logistic.npz` is present, run `python -m pip install -r requirements.txt` in the active environment and restart. Use only trusted legacy `.joblib` models with the exact scikit-learn version that created them. |
-| GROBID unavailable | Run `docker compose ps` and check the service URL, or choose **RefLint · Local** and rescan. |
+| GROBID unavailable | Run `docker compose -p reflint ps` for the Windows installer and check the service URL, or choose **RefLint · Local** and rescan. |
 | The source changed after scanning | Rescan the current file before approving or exporting edits. |
 
 ## Contributing
