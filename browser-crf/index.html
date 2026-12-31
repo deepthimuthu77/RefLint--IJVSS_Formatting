@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RefLint · Citation parser</title>
+<style>
+body{font:16px/1.5 "Segoe UI",system-ui,sans-serif;color:#18263b;max-width:800px;margin:4vh auto;padding:0 20px}
+textarea,button{font:inherit}textarea{display:block;width:100%;box-sizing:border-box;padding:12px;margin:8px 0 16px;border:1px solid #9eabba;border-radius:6px}
+button{background:#185abd;color:white;border:none;border-radius:5px;padding:9px 18px}button:disabled{opacity:.6}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}input{font:inherit;margin:8px 0}label{display:block}details{padding:12px 0;border-bottom:1px solid #ddd}summary{cursor:pointer;font-weight:600}
+</style>
+<h1>RefLint · GROBID CRF</h1>
+<label for="file">Choose a Word document (.docx)</label>
+<input id="file" type="file" accept=".docx" disabled>
+<p id="notice" hidden><label><input type="checkbox" id="disconnect"> Keep the chart’s saved data and disconnect its external file in the downloaded copy.</label></p>
+<button id="download" hidden disabled>Download corrected copy</button>
+<details id="paste"><summary>Paste references instead</summary>
+<label for="citations">Paste one reference per line</label>
+<textarea rows="7" id="citations"></textarea>
+<button id="run" disabled>Extract fields</button></details>
+<p role="status" id="status">Loading the citation model…</p>
+<section id="results"></section>
+<script type="module" src="app.mjs"></script>
+</html>
