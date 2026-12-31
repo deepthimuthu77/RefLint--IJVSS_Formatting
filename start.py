@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 from reflint.startup import platform_name
 
 
-def environment():
+def environment(*, minimal=False):
     folder = ROOT / '.venv'
     python = folder / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
     if not python.is_file() or subprocess.call([str(python), '-I', '-c', 'import pip'],
@@ -31,15 +31,20 @@ def environment():
             raise RuntimeError('Could not create the environment. ' + hint + ' Then start RefLint again.')
     if not (folder / 'pyvenv.cfg').is_file():
         raise RuntimeError('Expected a Python virtual environment in .venv. Use a fresh copy of RefLint.')
+    packages = ['lxml', 'bibtexparser', 'rispy']
+    if not minimal:
+        packages += ['sklearn', 'joblib']
     probe = subprocess.run([str(python), '-I', '-c',
                             'from importlib.util import find_spec; import sys; '
                             'sys.exit(not all(find_spec(m) for m in sys.argv[1:]))',
-                            'lxml', 'sklearn', 'joblib', 'bibtexparser', 'rispy'])
+                            *packages])
     if probe.returncode:
         print('Downloading Python packages for the first run. This may take a few minutes.', file=sys.stderr)
         try:
+            requirements = ['lxml>=5,<7', 'bibtexparser>=1.4,<2', 'rispy>=0.9,<1'] if minimal else [
+                '-r', str(ROOT / 'requirements.txt')]
             subprocess.run([str(python), '-I', '-m', 'pip', 'install', '--disable-pip-version-check',
-                            '-r', str(ROOT / 'requirements.txt')], check=True, stdout=sys.stderr)
+                            *requirements], check=True, stdout=sys.stderr)
         except subprocess.CalledProcessError:
             raise RuntimeError('Setup could not install the packages. Check your internet connection '
                                'and the Python prerequisites in README.md, then try again.')
