@@ -12,14 +12,14 @@ from .general_parser import PUBLISHER, parse_authors
 
 RANGE = r'\d{1,7}[-\u2013]\d{1,7}'
 VOLUME = (
-    r',\s*(?P<numbers>(?:vol(?:ume)?\.?\s*)?(?P<volume>\d{1,7})'
-    r'(?:\s*\(\s*(?P<issue>\d{1,6})\s*\)|\s*,?\s*(?:no\.?|issue)\s*(?P<label>\d{1,6}))?)'
+    r',\s*(?P<numbers>(?:vol(?:ume)?\.?\s*(?:no\.?\s*)?)?(?P<volume>\d{1,7})'
+    r'(?:\s*\(\s*(?P<issue>\d{1,6})\s*\)|\s*,?\s*(?:no\.?|issue\.?\s*(?:no\.?)?)\s*(?P<label>\d{1,6}))?)'
 )
 BOOK_NUMBERS = re.compile(VOLUME + '$', re.I)
 REVERSED = re.compile(
     r',\s*(?P<locator>(?:pp?\.\s*)?(?P<pages>'
     + RANGE
-    + r'))(?=,\s*vol(?:ume)?\.?\s*\d)'
+    + r'))(?=,\s*vol(?:ume)?\.?\s*(?:no\.?\s*)?\d)'
     + VOLUME
     + '$',
     re.I,
@@ -92,10 +92,11 @@ def structure(text, reader):
         return result
     tail = NUMBERS.search(text, year.end(), end)
     known = None
-    if tail:
+    numeric_tail = tail or BOOK_NUMBERS.search(text, year.end(), end)
+    if numeric_tail:
         # Match the complete venue against the numeric tail, even when the
         # locator's role is unknown or the DOI is attached to the last digit.
-        before = text[:tail.start()].rstrip()
+        before = text[:numeric_tail.start()].rstrip()
         for name in sorted(JOURNALS, key=len, reverse=True):
             start_name = len(before) - len(name)
             if (start_name > year.end() and before[start_name:].casefold() == name.casefold()
@@ -210,11 +211,11 @@ def structure(text, reader):
     else:
         reverse = REVERSED.search(text, first, end)
         tail = reverse or NUMBERS.search(text, first, end)
-        if not tail and token:
+        if not tail and (token or known):
             volume_only = BOOK_NUMBERS.search(text, first, end)
             if volume_only:
                 prefix = text[first:volume_only.start()].rstrip()
-                matches = [name for name in JOURNALS if prefix.endswith(name)
+                matches = [name for name in JOURNALS if prefix.casefold().endswith(name.casefold())
                            and re.search(r'[,.]\s+$', prefix[:-len(name)])]
                 if matches:
                     matches.sort(key=len, reverse=True)

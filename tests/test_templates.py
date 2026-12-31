@@ -361,7 +361,8 @@ class TemplateTests(TestCase):
         for w in (WORK, dict(WORK, page=None, **{'article-number': '4321'}), None):
             raw = TEXT.replace('45-53', 'Art. no. 1234') + ' ' + URL
             row = plan(raw, w, links=['https://example.org'])
-            self.assertIn('Art. no. 1234', row['plan']['text'])
+            self.assertIn(', 1234.', row['plan']['text'])
+            self.assertNotIn('Art. no.', row['plan']['text'])
             self.assertTrue(row['plan']['requires_review'])
             self.assertFalse(any('url' in op['change'] for op in edits(row)))
 

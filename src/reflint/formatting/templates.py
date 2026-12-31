@@ -571,9 +571,9 @@ class Plan:
                 )
         # Removing a printed label does not decide whether the digits identify
         # a page or an article. Keep the metadata check independent.
-        if re.fullmatch(r'pp?\.\s*\d+(?:[-–]\d+)?', literal['locator'], re.I):
+        if re.fullmatch(r'(?:pp?\.|art(?:icle)?\.?\s*no\.?)\s*\d+(?:[-–]\d+)?', literal['locator'], re.I):
             self.offer(
-                'PAGE_LABEL', 'Remove p. or pp. and keep the printed numbers',
+                'PAGE_LABEL', 'Remove the label and keep the printed numbers',
                 (self.spans['locator'][0], self.spans['pages'][0]),
                 ['pages'], replacement='',
             )
@@ -602,6 +602,15 @@ class Plan:
                     source='Crossref article-number + IJVSS',
                 )
         pages = literal['pages']
+        short = re.fullmatch(r'(\d+)[-–](\d+)', pages)
+        if short and len(short[2]) < len(short[1]):
+            last = short[1][:-len(short[2])] + short[2]
+            if int(last) > int(short[1]) and len(short[2]) >= 2:
+                self.offer('FULL_PAGE_RANGE', 'Expand the abbreviated page range',
+                           self.spans['pages'], ['pages'], replacement=short[1] + '-' + last)
+            else:
+                self.hold('Confirm the full ending page number')
+            return
         if states.get('pages') != 'unresolved' and re.fullmatch(r'\d+–\d+', pages):
             start = self.spans['pages'][0] + pages.index('–')
             self.offer('PAGE_HYPHEN', 'Use a hyphen between full page numbers',
@@ -696,6 +705,16 @@ class Plan:
 
     def identifier(self):
         token = find_doi(self.text)
+        if token and token.identifier and not token.prefix:
+            prefix = re.search(r'https://doi\s*\.org\s*/\s*$', self.text[:token.start], re.I)
+            if prefix:
+                self.remove('DOI_HTTPS')
+                self.offer('DOI_SPACING', 'Remove spaces inside the DOI address',
+                           (prefix.start(), token.start), ['doi'], replacement=RULES['doi_prefix'])
+                if token.end == len(self.text):
+                    self.remove('FINAL_STOP')
+                    self.offer('FINAL_STOP', 'End the reference with a full stop',
+                               (token.end, token.end), ['doi'], replacement='.')
         if token and token.identifier and self.kind in ('journal', 'article'):
             end = self.spans.get('pages', self.spans['numbers'])[1]
             gap = self.text[end:token.start]
