@@ -23,4 +23,5 @@ data/corpus_ijvss/
 /houserule.md
 /houserules.md
 /hosted-pane/
-/outputs/*.zip
+/outputs/**/*.zip
+/outputs/RefLint-Word.xml
