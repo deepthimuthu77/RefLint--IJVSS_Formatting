@@ -2,6 +2,7 @@
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 import re
+from hashlib import sha256
 
 root = Path(__file__).resolve().parents[1]
 addin = root / 'addin'
@@ -10,6 +11,10 @@ standalone = out / 'standalone-packages'
 standalone.mkdir(parents=True, exist_ok=True)
 def prepare(page, word=False):
     html = (addin / page).read_text()
+    for script in ('client.js', 'workspace.js'):
+        version = sha256((addin / 'shared' / script).read_bytes()).hexdigest()[:12]
+        html = re.sub(r'shared/' + re.escape(script) + r'(?:\?[^"]*)?',
+                      f'shared/{script}?v={version}', html)
     html = html.replace('src="/', 'src="./').replace('href="/', 'href="./')
     html = html.replace('<script defer src="./shared/setup.js"></script>', '<script defer src="./connect.js?v=3"></script>')
     html = html.replace('<button class="link" disabled id="account-menu">', '<button id="connect-laptop">Connect laptop</button><button class="link" disabled id="account-menu">')
