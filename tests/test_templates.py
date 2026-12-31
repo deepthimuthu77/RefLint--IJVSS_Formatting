@@ -205,9 +205,9 @@ class TemplateTests(TestCase):
     def test_conference_ampersand_and_italics_in_one_pass(self):
         raw = 'A. Rao. 2024. Road safety, Proc. Transport & Safety Conference, Paris, France.'
         row = plan(raw)
-        self.assertIn('Proc. Transport and Safety Conference', row['plan']['text'])
+        self.assertIn('Proc. Transport and Safety Conf.', row['plan']['text'])
         lo, hi = row['plan']['italic_spans'][0]
-        self.assertEqual(row['plan']['text'][lo:hi], 'Proc. Transport and Safety Conference')
+        self.assertEqual(row['plan']['text'][lo:hi], 'Proc. Transport and Safety Conf.')
 
     def test_mixed_resolver_consumes_whole_prefix_once(self):
         for prefix in ('http://doi:', 'https://DOI: ', 'http://https://doi.org/'):
@@ -242,10 +242,12 @@ class TemplateTests(TestCase):
         raw = TEXT.replace('12(2), ', 'Vol. 12, No. 2, pp. ')[:-1]
         row = plan(raw)
         self.assertEqual(row['plan']['text'], TEXT)
-        self.assertEqual(next(o['original'] for o in edits(row) if o['rule'] == 'PAGE_RANGE'), 'pp. ')
+        self.assertEqual(next(o['original'] for o in edits(row) if o['rule'] == 'PAGE_LABEL'), 'pp. ')
         corrected, flags = render(raw, [o['change'] for o in edits(row)], [False]*len(raw))
         self.assertFalse(edits(plan(corrected, flags=flags)))
-        self.assertNotIn('PAGE_RANGE', [o['rule'] for o in edits(plan(TEXT.replace('45-53', 'p. 1234')))])
+        single = plan(TEXT.replace('45-53', 'p. 1234'))
+        self.assertIn('PAGE_LABEL', [o['rule'] for o in edits(single)])
+        self.assertIn('Check page versus article number', single['glassbox']['verification'])
 
     def test_update_only_the_verified_hyperlink_and_stop_at_next_heading(self):
         old = URL.replace('https://doi.org/', 'http://dx.doi.org/')

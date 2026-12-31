@@ -131,7 +131,14 @@ def make_link(run, url, rels):
                    Type=HYPERLINK, TargetMode='External')
     link = xml.Element(W+'hyperlink')
     link.set(RID, identifier)
-    link.append(piece(run, url, False))
+    label = piece(run, url, False)
+    props = label.find(W+'rPr')
+    color = props.find(W+'color')
+    if color is None:
+        color = xml.SubElement(props, W+'color')
+    color.attrib.clear()
+    color.set(W+'val', '000000')
+    link.append(label)
     return link
 
 
@@ -315,7 +322,7 @@ def reference_layout(p, styles):
         issues.append(dict(rule_id='REFERENCE_PARAGRAPH_LAYOUT', severity='warning', start=None, end=None,
                            message=message, suggestion=suggestion, color='blue'))
 
-    if not name or not re.fullmatch(r'(?:92[. _-]*)?reference[ _-]*text', name, re.I):
+    if not name or not re.fullmatch(r'92[. _-]*reference[ _-]*text', name, re.I):
         add('Reference paragraph style differs or could not be read', 'Check 92. Reference text')
     hanging = value('ind', 'hanging')
     left = value('ind', 'left') or value('ind', 'start')
@@ -327,7 +334,8 @@ def reference_layout(p, styles):
         add('Reference paragraph spacing differs', 'Before 0 pt, after 3 pt')
     tabs = next((layer.find(W+'tabs') for layer in layers
                  if layer is not None and layer.find(W+'tabs') is not None), None)
-    if tabs is None or not any(tab.get(W+'val') == 'left' and near(tab.get(W+'pos'), 425) for tab in tabs):
+    stops = [tab for tab in tabs if tab.get(W+'val') != 'clear'] if tabs is not None else []
+    if len(stops) != 1 or stops[0].get(W+'val') != 'left' or not near(stops[0].get(W+'pos'), 425):
         add('Reference tab stop differs or is unavailable', 'Left tab stop at 0.75 cm')
     return issues
 

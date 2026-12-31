@@ -101,6 +101,17 @@ JOURNAL_TERM_ABBREVIATIONS = {
 }
 
 JOURNAL_ABBREVIATIONS = {
+    'Journal of Thermal Science and Engineering Applications': 'J. Thermal Sci. & Engg. Apps.',
+    'Aircraft Engineering and Aerospace Technology': 'Aircraft Engg. & Aerospace Tech.',
+    'Multimedia Tools and Applications': 'Multimedia Tools & Apps.',
+    'Global Ecology and Conservation': 'Global Ecology & Conservation',
+    'Aerospace Science and Technology': 'Aerospace Sci. & Tech.',
+    'Sensors International': 'Sensors Int.',
+    'Engineering Science and Technology, an International Journal': 'Engg. Sci. & Tech., an Int. J.',
+    'Journal of Engineering Science and Technology': 'J. Engg. Sci. & Tech.',
+    'Procedia Computer Science': 'Procedia Computer Sci.',
+    'Data in Brief': 'Data in Brief',
+    'Electronics': 'Electronics',
     'Chemical Engineering Journal': 'Chemical Engg. J.',
     'Journal of Materials Science': 'J. Materials Science',
     'International Journal of Vehicle Structures and Systems': 'Int. J. Vehicle Structures & Systems',
@@ -119,7 +130,9 @@ JOURNAL_ABBREVIATIONS = {
     'Journal of Drug Targeting': 'J. Drug Target.',
     'Micromachines': 'Micromachines',
 }
+JOURNALS.update(JOURNAL_ABBREVIATIONS)
 JOURNALS.update(JOURNAL_ABBREVIATIONS.values())
+JOURNALS.update({'Sustainability', 'Drones', 'Electronics', 'Batteries', 'J. Tech'})
 
 
 def journal_span(s):

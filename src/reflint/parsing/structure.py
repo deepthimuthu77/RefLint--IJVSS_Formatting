@@ -72,7 +72,10 @@ def structure(text, reader):
             fields[name] = text[lo:hi]
 
     token = find_doi(text)
-    end = len(text[: token.start if token else len(text)].rstrip(' .,\u00a0\u202f\t\r\n'))
+    prefix_text = text[:token.start] if token else text
+    if token and not token.prefix:
+        prefix_text = re.sub(r'https?://doi\s*\.org\s*/\s*$', '', prefix_text, flags=re.I)
+    end = len(prefix_text.rstrip(' .,\u00a0\u202f\t\r\n'))
     if token:
         add('doi', token.start, token.end)
     year = YEAR.search(text, 0, end)
@@ -87,10 +90,21 @@ def structure(text, reader):
     mononym = separator and last.isalpha() and parse_authors(named)
     if not prefix:
         return result
+    tail = NUMBERS.search(text, year.end(), end)
+    known = None
+    if tail:
+        # Match the complete venue against the numeric tail, even when the
+        # locator's role is unknown or the DOI is attached to the last digit.
+        before = text[:tail.start()].rstrip()
+        for name in sorted(JOURNALS, key=len, reverse=True):
+            start_name = len(before) - len(name)
+            if (start_name > year.end() and before[start_name:].casefold() == name.casefold()
+                    and re.search(r'[,.]\s+$', before[:start_name])):
+                known = (start_name, len(before))
+                break
     if not (parse_authors(prefix) or mononym or re.search(r'\bet\.?\s+al$', prefix, re.I)):
         # A surname-first list can be ambiguous even when the journal and range are clear.
-        tail = NUMBERS.search(text, year.end(), end)
-        if (reader['kind'] != 'journal' or not tail or not re.fullmatch(RANGE, tail['pages'])
+        if not known and (reader['kind'] != 'journal' or not tail or not re.fullmatch(RANGE, tail['pages'])
                 or tail['article'] or reader['notes'] != ['author structure unknown']):
             return result
     first = year.end() + len(re.match(r'[.,;:)]*\s*', text[year.end() : end])[0])
@@ -213,7 +227,9 @@ def structure(text, reader):
             return result
         if not tail:
             return result
-        venue = journal_span(text)
+        venue = known or journal_span(text)
+        if known:
+            result['known_journal'] = True
         if not venue and not reverse and token:
             # Word may introduce extra spaces before the volume or article number.
             prefix = text[first:tail.start()].rstrip()

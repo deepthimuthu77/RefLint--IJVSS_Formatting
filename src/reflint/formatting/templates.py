@@ -289,16 +289,45 @@ class Plan:
                     and (article == printed_locator or self.kind == 'article')):
                 replace('locator', article)
 
+    def surname_first(self, value):
+        # The author span excludes the final initial's full stop.
+        if self.row['doi_status'] in ('conflict', 'uncertain') or parse_authors(value):
+            return
+        name = re.compile(r"([^\W\d_]+(?:[ ’'\-][^\W\d_]+)*),\s*([A-Z](?:\.\s*[A-Z]){0,4})")
+        parts = re.split(r'\.\s*(?:,\s*(?:and\s+)?|\s+and\s+)', value)
+        pairs = [name.fullmatch(part) for part in parts]
+        if not all(pairs):
+            return
+        names = [pair[2].replace(' ', '') + '. ' + pair[1] for pair in pairs]
+        formatted = ', '.join(names[:-1]) + ' and ' + names[-1] if len(names) > 1 else names[0]
+        if not parse_authors(formatted):
+            return
+        start, end = self.spans['authors']
+        year = self.spans['year'][0]
+        if not re.fullmatch(r'\.?,?\s+', self.text[end:year]):
+            return
+        self.remove('AUTHOR_SERIAL_COMMA')
+        self.offer('AUTHOR_ORDER', 'Place initials before each surname without a comma',
+                   (start, end), ['authors'], replacement=formatted)
+        if self.text[end:year] != '. ':
+            self.remove('YEAR_PUNCTUATION')
+            self.offer('YEAR_PUNCTUATION', 'End the author list with a full stop',
+                       (end, year), ['year'], replacement='. ')
+
     def authors(self):
         if 'authors' not in self.fields:
             return
         value = self.fields['authors']
         if re.search(r'\bet\.?\s+al\.?$', value, re.I):
+            self.hold('Verify the complete author list. IJVSS requires all authors.')
             corrected = re.sub(r'(?<=\w)\.\.(?=\s)', '.', value)
             corrected = re.sub(r',?\s+et\.?\s+al\.?$', ' et al', corrected, flags=re.I)
             if corrected != value and parse_authors(corrected[:-6]):
                 self.offer('AUTHOR_ET_AL', 'Use et al. after the listed authors',
                            self.spans['authors'], ['authors'], replacement=corrected)
+            return
+        if not parse_authors(value) and self.row['decisions'].get('authors') != 'partial':
+            self.surname_first(value)
             return
         if self.row['decisions'].get('authors') in ('unresolved', 'partial'):
             return
@@ -511,7 +540,9 @@ class Plan:
         if (
             abbr
             and abbr != journal
-            and states['venue'] in ('matched', 'equivalent', 'printed')
+            and (self.row['layout'].get('known_journal') or (
+                states['venue'] in ('matched', 'equivalent', 'printed', 'extracted')
+                and 'Check publication venue' not in self.row['review']))
         ):
             self.remove('JOURNAL_ITALICS')
             self.offer(
@@ -538,6 +569,14 @@ class Plan:
                     replacement=', ',
                     action='preview',
                 )
+        # Removing a printed label does not decide whether the digits identify
+        # a page or an article. Keep the metadata check independent.
+        if re.fullmatch(r'pp?\.\s*\d+(?:[-–]\d+)?', literal['locator'], re.I):
+            self.offer(
+                'PAGE_LABEL', 'Remove p. or pp. and keep the printed numbers',
+                (self.spans['locator'][0], self.spans['pages'][0]),
+                ['pages'], replacement='',
+            )
         if literal['pages'].isdigit() and states.get('locator') != 'page':
             if (
                 self.row['doi_status'] != 'matched'
@@ -551,6 +590,7 @@ class Plan:
             if (
                 RULES['types']['article']['include_article_number']
                 and literal['locator'] != literal['pages']
+                and not any(op['rule'] == 'PAGE_LABEL' for op in self.ops)
             ):
                 self.remove('ARTICLE_NUMBER_FORMAT')
                 self.offer(
@@ -561,15 +601,11 @@ class Plan:
                     replacement='',
                     source='Crossref article-number + IJVSS',
                 )
-        elif literal['locator'] != literal['pages'] and states['pages'] != 'unresolved':
-            if re.fullmatch(r'pp?\.\s*.+', literal['locator'], re.I):
-                self.offer(
-                    'PAGE_RANGE',
-                    'Use the printed page range without the label',
-                    (self.spans['locator'][0], self.spans['pages'][0]),
-                    ['pages'],
-                    replacement='',
-                )
+        pages = literal['pages']
+        if states.get('pages') != 'unresolved' and re.fullmatch(r'\d+–\d+', pages):
+            start = self.spans['pages'][0] + pages.index('–')
+            self.offer('PAGE_HYPHEN', 'Use a hyphen between full page numbers',
+                       (start, start + 1), ['pages'], replacement='-')
 
     def book(self):
         if 'pages' not in self.fields or 'isbn' not in self.fields:
@@ -660,6 +696,12 @@ class Plan:
 
     def identifier(self):
         token = find_doi(self.text)
+        if token and token.identifier and self.kind in ('journal', 'article'):
+            end = self.spans.get('pages', self.spans['numbers'])[1]
+            gap = self.text[end:token.start]
+            if gap != '. ' and re.fullmatch(r'\s*[.,;]?\s*', gap):
+                self.offer('DOI_SEPARATOR', 'Use a full stop and space before the DOI',
+                           (end, token.start), ['pages', 'doi'], replacement='. ')
         if token and token.start and self.text[token.start - 1] in '/=?&#:':
             self.remove('DOI_HTTPS')
             self.hold('Check printed DOI boundaries')
@@ -735,9 +777,80 @@ class Plan:
                 source='Crossref identity + IJVSS',
             )
 
+    def partial_layout(self):
+        """Format explicit proceedings and chapter fields without guessing locations."""
+        if self.kind != 'unknown':
+            return
+        token = find_doi(self.text)
+        body = self.text[:token.start] if token else self.text
+        if self.row['doi_status'] in ('conflict', 'uncertain'):
+            pages = re.search(r'\s+\(pp?\.\s*(\d+[-–]\d+)\)(?=\.\s*IEEE\.)', body, re.I)
+            if pages:
+                self.offer('PAGE_LABEL', 'Remove the page label and retain the full range',
+                           pages.span(), ['pages'], replacement=', ' + pages[1].replace('–', '-'))
+            return
+        if not self.spans.get('year'):
+            self.hold('Confirm the publication year and source type')
+            return
+        report = re.search(r'\.\s+Available at (?P<venue>SSRN)\s+\d+\.?$', body, re.I)
+        if report:
+            self.hold('Verify the repository record and publication details')
+            if self.flags is not None and not all(self.flags[slice(*report.span('venue'))]):
+                self.offer('CONTAINER_FORMAT', 'Italicise the repository name',
+                           report.span('venue'), ['venue'], italic=True)
+            return
+        book = re.search(r'\d{4}\.\s+(?P<title>.+?)\.\s+Addison-Wesley Professional\.?$', body)
+        if book:
+            if self.flags is not None and not all(self.flags[slice(*book.span('title'))]):
+                self.offer('WORK_TITLE_ITALICS', 'Italicise the book title',
+                           book.span('title'), ['title'], italic=True)
+            return
+        event = re.search(r'(?P<sep>\.\s+In\s+)(?P<venue>[^.]+?\bCongress\b[^.]*)\.\s+SAE Technical Paper\.', body, re.I)
+        if event:
+            self.offer('CONTAINER_SEPARATOR', 'Separate the title and conference',
+                       event.span('sep'), ['title'], replacement=', ')
+            self.offer('CONFERENCE_PREFIX', 'Use Proc. and italicise the conference name',
+                       event.span('venue'), ['conference'], replacement='Proc. ' + event['venue'].replace(' & ', ' and '),
+                       italic=True if self.flags is not None else None)
+            self.hold('Confirm the conference location and paper details')
+            return
+        if len(re.findall(r'(?<!\d)(?:19|20)\d{2}\s*(?:,\s*[A-Za-z]+)?\.\s+', body)) > 1:
+            self.hold('Check for multiple works or publication years before editing')
+            return
+        match = re.search(
+            r'(?P<sep>\.\s+In\s+)(?P<venue>[^.]+?)\s+\(pp?\.\s*(?P<pages>\d+[-–]\d+)\)'
+            r'\.\s*(?P<publisher>IEEE|Berlin, Heidelberg: Springer Berlin Heidelberg)\.',
+            body, re.I)
+        if not match:
+            return
+        venue = match['venue']
+        if match['publisher'].casefold() == 'ieee':
+            terms = {'conference': 'Conf.', 'international': 'Int.', 'engineering': 'Engg.',
+                     'science': 'Sci.', 'technology': 'Tech.'}
+            venue = re.sub(r'^\d{4}\s+', '', venue)
+            venue = re.sub(r'\b[^\W\d_]+\b', lambda m: terms.get(m[0].casefold(), m[0]), venue)
+            venue = 'Proc. ' + venue.replace(' & ', ' and ')
+            self.hold('Verify conference location and replace publisher details with the event location')
+        else:
+            self.hold('Confirm the book title and publisher details')
+        self.offer('CONTAINER_SEPARATOR', 'Separate the title and publication',
+                   match.span('sep'), ['title'], replacement=', ' if match['publisher'].casefold() == 'ieee' else ', in ')
+        self.offer('CONTAINER_FORMAT', 'Format the publication name in italics',
+                   match.span('venue'), ['venue'], replacement=venue,
+                   italic=True if self.flags is not None else None)
+        self.offer('PAGE_LABEL', 'Keep only the full page range',
+                   (match.end('venue'), match.end('pages') + 1), ['pages'],
+                   replacement=', ' + match['pages'].replace('–', '-'))
+
     def build(self):
+        if (re.search(r'10\.\d{4,9}/\S+\s+\d+[A-Z]\.\s+\w+.*\b(?:19|20)\d{2}\.', self.text)
+                or len(re.findall(r',\s*(?:19|20)\d{2}(?:,\s*[A-Za-z]+)?\.\s+', self.text)) > 1):
+            self.ops.clear()
+            self.hold('Separate the two works and confirm their citation numbers before editing')
+            self.row['extraction_error'] = 'Multiple works in one reference'
         if not self.row.get('extraction_error'):
             self.authors()
+            self.partial_layout()
             self.title_case()
             self.italics()
             if self.kind in RULES['types']:

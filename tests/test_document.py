@@ -112,7 +112,7 @@ class ExportTests(TestCase):
         raw = document()
         self.assertEqual(process(raw, scan, []), raw)
         decisions = choices(raw)
-        self.assertEqual(len(decisions[0]['items']), 3)
+        self.assertEqual(len(decisions[0]['items']), 4)
         decisions[0]['items'][0]['change']['replacement'] = 'ignored browser value'
         copy = process(raw, scan, decisions)
         self.assertEqual(choices(copy)[0]['items'], [])
@@ -120,7 +120,7 @@ class ExportTests(TestCase):
             self.assertEqual(archive.read('word/comments.xml'), b'editor content')
             paragraphs = xml.fromstring(archive.read(DOC)).find(W+'body').findall(W+'p')
             self.assertEqual([read_paragraph(p)[0] for p in paragraphs],
-                             ['Intro', 'References', TEXT.replace('2024,', '2024.')+'.', 'Appendix', TEXT])
+                             ['Intro', 'References', TEXT.replace('2024,', '2024.').replace('–', '-')+'.', 'Appendix', TEXT])
             original, flags = read_paragraph(paragraphs[2])
             self.assertEqual(''.join(c for c, on in zip(original, flags) if on), 'IEEE Access')
             for run in paragraphs[2].iter(W+'r'):
